@@ -1,0 +1,153 @@
+#!/usr/bin/env node
+import { parseArgs } from 'node:util'
+import { load, save } from './store.js'
+import { track, guard, check, update, select } from './facts.js'
+
+const help = `Git for Facts   /   Version the answers your agents depend on
+
+  facts track "Question?" [--id NAME] [--source PATH_OR_URL SELECTOR]
+  facts guard ID --expect /path=VALUE  Add conditions to a JSON rule
+  facts list [ID]                  Show accepted answers and pending questions
+  facts check [ID]                 Check sources without writing
+  facts diff [ID]                  Compare accepted and live values
+  facts update [ID] --accept CODE  Recheck and accept a reviewed change
+  facts history [ID]               Show accepted revisions, oldest first
+
+Use --pointer /path/in/json or --line "Price: {value} USD".
+Repeat --expect /path=VALUE on track with --pointer to require JSON context.
+Use plain strings or JSON scalars. Price and amount pin sibling currency,
+period, basis and unit when present. A failed condition blocks acceptance.
+Only name a currency if the selected evidence supports it.
+A question alone queues research. Repeat track with a source to resolve it.
+Use --json for agents and --offline to forbid network access.
+Run in the folder containing facts.lock. Check and diff exit 1 on changes,
+2 on pending questions or errors, and 0 when current.`
+
+function args() {
+  const input = process.argv.slice(2)
+  const { positionals, values, tokens } = parseArgs({
+    args: input,
+    allowPositionals: true,
+    tokens: true,
+    options: {
+      json: { type: 'boolean' },
+      offline: { type: 'boolean' },
+      help: { type: 'boolean', short: 'h' },
+      source: { type: 'string' },
+      pointer: { type: 'string' },
+      line: { type: 'string' },
+      id: { type: 'string' },
+      expect: { type: 'string', multiple: true },
+      accept: { type: 'string' },
+    },
+  })
+  const [command, target] = positionals
+  if (values.help || command === 'help' || !input.length) return { command: 'help', values }
+  if (
+    !['track', 'guard', 'list', 'check', 'diff', 'update', 'history'].includes(command) ||
+    positionals.length > 2
+  ) {
+    throw Error('Unknown command or extra arguments. See facts --help')
+  }
+  const allowed = ['json', 'offline']
+  if (command === 'track') allowed.push('source', 'pointer', 'line', 'id')
+  if (command === 'track' || command === 'guard') allowed.push('expect')
+  if (command === 'update') allowed.push('accept')
+  const seen = new Set()
+  for (const token of tokens.filter((t) => t.kind === 'option')) {
+    if (!allowed.includes(token.name) || (token.name !== 'expect' && seen.has(token.name)))
+      throw Error('Unexpected option --' + token.name)
+    seen.add(token.name)
+  }
+  return { command, target, values }
+}
+
+const printable = (s) => s.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ')
+const quote = (value) => JSON.stringify(value)
+const heading = (item) => '[' + item.id + '] ' + item.question
+function evidence(rule) {
+  const conditions = Object.entries(rule.expect ?? {}).map(
+    ([path, value]) => path + '=' + quote(value),
+  )
+  return [rule.source, rule.pointer ?? quote(rule.line), ...conditions].join('  ')
+}
+
+function showFact(fact, history) {
+  console.log(heading(fact))
+  if (!fact.rule) return console.log('  pending · repeat track with --source and a selector')
+  console.log('  ' + evidence(fact.rule))
+  for (const entry of history ? fact.history : fact.history.slice(-1)) {
+    console.log('  ' + entry.at + '  ' + quote(entry.value))
+  }
+}
+
+async function main() {
+  const { command, target, values } = args()
+  const json = (obj) => console.log(JSON.stringify(obj, null, 2))
+  if (command === 'help') return values.json ? json({ help }) : console.log(help)
+  const state = await load(command === 'track')
+  const { lock } = state
+  if (command === 'track' || command === 'guard') {
+    const action = command === 'track' ? track : guard
+    const fact = await action(lock, target, values)
+    await save(state)
+    return values.json ? json(fact) : showFact(fact, false)
+  }
+  if (command === 'history' || command === 'list') {
+    const facts = select(lock, target)
+    if (values.json) return json({ facts })
+    for (const f of facts) showFact(f, command === 'history')
+    return
+  }
+  const writing = command === 'update'
+  const result = writing
+    ? await update(lock, target, values)
+    : await check(lock, target, values.offline)
+  if (writing && result.code !== 0) {
+    process.exitCode = result.code
+    if (values.json) return console.error(JSON.stringify(result))
+    console.error('facts: ' + printable(result.error))
+    for (const r of result.results) {
+      if (r.status === 'changed')
+        console.error(
+          '  [' + r.id + '] stored ' + quote(r.previous.value) + ', current ' + quote(r.value),
+        )
+    }
+    return
+  }
+  if (writing) await save(state)
+  process.exitCode = result.code
+  if (values.json) return json(result)
+  for (const r of result.results) {
+    if (command === 'diff' && r.status === 'unchanged') continue
+    const label = writing && r.status === 'changed' ? 'accepted' : r.status
+    console.log(label + '  ' + heading(r))
+    if (r.rule && r.status !== 'unchanged') console.log('  ' + evidence(r.rule))
+    if (r.error) console.log('  ' + printable(r.error))
+    if (r.status === 'changed') {
+      console.log('- ' + quote(r.previous.value))
+      console.log('+ ' + quote(r.value))
+    }
+  }
+  if (!writing && result.review) {
+    console.log(
+      '\nReview, then run: facts update ' +
+        (target ? target + ' ' : '') +
+        '--accept ' +
+        result.review +
+        (values.offline ? ' --offline' : ''),
+    )
+  } else if (result.code === 2) {
+    console.log('\nReview blocked. Resolve errors or check a single ID.')
+  } else if (!writing) {
+    console.log('All selected facts are current.')
+  }
+}
+
+main().catch((error) => {
+  const message = printable(error.message)
+  if (process.argv.slice(2).includes('--json'))
+    console.error(JSON.stringify({ code: 2, error: message }))
+  else console.error('facts: ' + message)
+  process.exitCode = 2
+})

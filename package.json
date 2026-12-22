@@ -1,0 +1,16 @@
+{
+  "name": "@deepsearchapp/git-for-facts",
+  "version": "1.0.0",
+  "description": "Version the answers your agents rely on. Review source-backed changes in facts.lock.",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "bin": { "facts": "src/cli.js" },
+  "files": ["src", "examples", "SKILL.md", "art/cover.png"],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "demo": "node examples/demo.js",
+    "test:live": "node --test test/live.js"
+  }
+}

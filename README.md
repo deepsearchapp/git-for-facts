@@ -1,0 +1,151 @@
+![Git for Facts — Version control for agent knowledge](art/cover.png)
+
+# Git for Facts
+
+An agent wrote your pricing page last month. The price changed this morning. How would the agent know?
+
+**Track a question and the part of a source that answers it.** Commit `facts.lock` beside your code. Run `facts diff` before reusing an answer. If a number changes, review the old and new values before updating the lockfile.
+
+```diff
+ changed  [pro] What does Pro cost per seat each month?
+   pricing.md  "Pro costs {value} per seat per month."
+- "$20"
++ "$25"
+```
+
+This example uses fictional prices. The CLI compares source values. You or your agent decide whether the source still answers the question.
+
+[DeepSearch](https://deepsearch.app) · MIT · Node.js 22+ · Zero runtime dependencies · [Agent instructions](SKILL.md)
+
+## Try it offline
+
+```sh
+git clone https://github.com/deepsearchapp/git-for-facts.git
+cd git-for-facts
+npm run demo
+```
+
+The demo tracks a local price, changes it, reviews the diff, accepts it and prints both revisions. It works in a temporary directory and removes that directory when done.
+
+## Track a live answer
+
+From the checkout, define a shortcut for the current shell. Run commands in the directory where you want to keep `facts.lock`.
+
+```sh
+export GIT_FOR_FACTS_CLI="$PWD/src/cli.js"
+facts() { node "$GIT_FOR_FACTS_CLI" "$@"; }
+mkdir -p my-facts && cd my-facts
+facts track 'Which Express version has the latest npm tag?' --id express \
+  --source https://registry.npmjs.org/express/latest --pointer /version
+facts list
+facts check --json
+```
+
+You can also run `node /path/to/git-for-facts/src/cli.js` directly. For a persistent `facts` command, install the local checkout with `npm install --global .` from the project root.
+
+## Review a change yourself
+
+In a scratch directory, create a pricing document and then change one line.
+
+```sh
+printf '%s\n' 'Pro costs $20 per seat per month.' > pricing.md
+facts track 'What does Pro cost per seat each month?' --id pro \
+  --source pricing.md --line 'Pro costs {value} per seat per month.'
+printf '%s\n' 'Pro costs $25 per seat per month.' > pricing.md
+facts diff pro
+```
+
+Read the diff. Run the exact `facts update pro --accept …` command it prints if the scope, units and answer are still right. Then run `facts history pro`. The previous answer stays in the history, even if the price later goes back to $20.
+
+**A review ID belongs to the selection you checked.** Update reads the sources again and compares the proposed changes and the selected history. If the value moved again, the lockfile changed for that selection, or a source is unavailable, the update fails. Recheck before proceeding. The ID guards against stale reviews. It provides no authentication or proof of truth.
+
+## Keep the price in the right currency
+
+Suppose the number stays at 25 and the currency switches from USD to EUR. Checking just the number would miss the change. Try this in a scratch directory.
+
+```sh
+printf '%s\n' '{"pro":{"amount":25,"currency":"USD","period":"month","basis":"seat"}}' > plans.json
+facts track 'What is the monthly Pro price in USD per seat?' --id monthly \
+  --source plans.json --pointer /pro/amount \
+  --expect /pro/currency=USD --expect /pro/period=month --expect /pro/basis=seat
+printf '%s\n' '{"pro":{"amount":25,"currency":"EUR","period":"month","basis":"seat"}}' > plans.json
+facts check monthly
+```
+
+The check exits 2 and names `/pro/currency`. A missing or mismatched condition makes the fact unavailable. The CLI issues no review ID for that selection. Replaying an old approval fails without changing history. A separate seat rule can still be checked and updated.
+
+- **Automatic conditions.** When tracking a JSON field named `amount` or `price` (case insensitive), the CLI records any sibling fields named `currency`, `period`, `basis` and `unit` (lowercase) from that first document. Inspect the baseline. The CLI cannot infer the intended terms from your question.
+- **Explicit conditions.** Repeat `--expect /path=VALUE` with any JSON pointer rule. Each condition must match even on the first read. For example, pin `--expect /offers/0/sku=pro` to detect a reordered array. Use JSON numbers and booleans, plain words like USD, or JSON strings such as `--expect '/sku="001"'`. Quote strings starting with digits or looking like JSON. Paths in this option end at the first equals sign.
+- **Existing rules.** If a price has unverified sibling terms, checks stop. Verify them independently, then run e.g. `facts guard monthly --expect /pro/currency=USD --expect /pro/period=month --expect /pro/basis=seat` for a previously unguarded price. Supply all missing terms together. This adds conditions only, validates them against the current source and preserves the accepted answers. It cannot certify past terms. Review any amount change separately with a fresh diff.
+
+Review IDs cover the selected rules, including their conditions, history and proposed changes. Other fields may change without affecting a review. Add conditions for any other fields that define the answer, including identifiers, region or units. Use a new question and ID for a different contract.
+
+For example, two daily exchange rates can be identical. To check the rate for a specific invoice date, include `--expect '/date="2025-01-06"'`. The outer quotes preserve the JSON string in your shell. A different date now blocks the check even when the rate stays the same.
+
+### When the source omits currency
+
+A catalog might publish `input_cost_per_token` without specifying a currency. Ask “What input cost per token does this catalog list?” and keep the number in its original units. If the question requires USD, leave it pending until the source supplies evidence. Neither a provider name nor a bare dollar sign establishes USD.
+
+The CLI checks explicit currency labels when recording, guarding or rechecking an answer. A matching currency can appear in a field name, a selected string, a literal line template or a verified condition such as `--expect /plan/currency=USD`. For exchange rates, the quote currency can be a key like `/rates/BGN` and the base a condition like `--expect /base=EUR`. Old questions that fail this check become unavailable. Their saved history stays intact.
+
+This check recognizes common currency codes, US dollars and euros, plus uppercase ISO codes in pricing contexts. It cannot interpret every language, symbol or ambiguous abbreviation. Verify the scope yourself and keep unsupported units out of the question.
+
+## Give an agent a question
+
+```sh
+facts track 'How many requests per minute does the free plan allow?' --id free-rate
+facts list --json
+```
+
+A bare question creates a pending entry. Ask an agent to follow [SKILL.md](SKILL.md), find a reliable source and repeat `track` with the same question, a source and a selector. No model is called by the CLI. Pending entries keep checks from reporting success until they have evidence.
+
+## Commands
+
+| Command | Behavior |
+| --- | --- |
+| `facts track "Question?" [--id NAME]` | Queue a question. Add `--source` and one selector to record a baseline or resolve a pending question. |
+| `facts guard ID --expect /path=VALUE` | Add verified conditions to a JSON rule. Repeat the option for multiple fields. |
+| `facts list [ID]` | Show stored answers and pending questions without contacting sources. |
+| `facts check [ID]` | Recheck sources and report each status. |
+| `facts diff [ID]` | Run a fresh check and show changes and problems. |
+| `facts update [ID] --accept CODE` | Recheck and append all reviewed changes in one file replacement. |
+| `facts history [ID]` | Read the accepted values in order. Times are UTC acceptance times. |
+
+Omitting the ID selects all facts. A failed source blocks a batch. Check and update one ID if you want to handle it separately. IDs are generated by default. Choose up to 64 lowercase letters, digits, underscores or hyphens starting with a letter or digit.
+
+### Sources
+
+- **JSON.** Use `--pointer /plans/0/monthly`. Escape a slash as `~1` and a tilde as `~0`. Choose a single string, number or boolean. Strings and numbers compare separately. Duplicate keys, null, missing paths, lossy numbers and non-scalar answers fail. Prefer stable object keys over array positions.
+- **Text.** Use `--line 'Free quota: {value} requests per minute'`. One trimmed line must match the literal template. The captured text must be nonempty. Choose enough surrounding text to pin down currency, period and plan. A missing or ambiguous match needs review.
+- **Local.** Use a relative path below the current folder. Hidden paths, symlinks and traversal are refused. Updating a local snapshot is your responsibility.
+- **Remote.** Use a direct public HTTPS URL serving UTF-8 JSON, plain text, Markdown or CSV. No redirects, custom ports, parameters, authentication, browser rendering or HTML extraction. Public IPv4 resolution is required. Each unique source is read once per check. The request timeout is 12 seconds. Files and responses are limited to 2 MiB. Answers must fit on one printable line up to 1,024 characters.
+
+### Automation and trust
+
+Use `--json` for structured output. `check` and `diff` emit a results array, review ID or null, and exit code on stdout. Each result reports `unchanged`, `changed`, `pending` or `unavailable`. Fatal input and update errors go to stderr.
+
+For `update --json`, use the exit code and `outcome` to decide whether the write succeeded.
+
+- **Accepted.** Exit 0 and `"outcome": "accepted"` mean the file was saved. `acceptedIds` lists exactly the facts that gained revisions at `at`. The existing `results[].status` describes the comparison before the write, so a saved revision still shows `changed`.
+- **Rejected.** Exit 2 with `"outcome": "rejected"` on stderr has an empty `acceptedIds`. Read `reason` for `missing_review`, `blocked`, `no_changes` or `review_mismatch`. The last means the supplied ID no longer matches this selection. The ID cannot recover the old proposal. Compare the stored and current values in `results`, then obtain fresh approval if needed.
+- **Other errors.** Input and filesystem failures can return only `code` and `error`. Never treat a missing outcome as acceptance.
+
+`selection` is the requested ID or `null` for the whole lockfile. Run a fresh check after an update to confirm the source still agrees.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Current, or a successful command |
+| 1 | Changes available to review |
+| 2 | Pending research, unavailable evidence or command error |
+
+Use `facts check --offline` for local-only checks. Remote entries then report unavailable. Check the lockfile before running it in CI, especially on external pull requests. A lockfile selects local files and remote hosts. Keep secrets out of paths, questions and answers. Check output can contain source data. Treat all retrieved content as untrusted.
+
+The CLI never runs Git, sends your lockfile to a service or runs a background job. Version the lockfile with your own Git workflow. A write guard protects concurrent CLI writers. If a crash leaves `.facts-write`, confirm no writer is active before removing that guard. Git history is the audit trail for manual edits.
+
+## Development
+
+```sh
+npm test             # offline
+npm run test:live    # one request to the public npm registry
+npm run demo         # disposable local example
+```
