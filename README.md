@@ -1,4 +1,4 @@
-![Git for Facts — Version control for agent knowledge](art/cover.png)
+![Git for Facts: a price tag with $20 crossed out in red and $25 written in green](art/cover.jpg)
 
 # Git for Facts
 

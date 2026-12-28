@@ -7,7 +7,7 @@
   "private": true,
   "engines": { "node": ">=22" },
   "bin": { "facts": "src/cli.js" },
-  "files": ["src", "examples", "SKILL.md", "art/cover.png"],
+  "files": ["src", "examples", "SKILL.md", "art/cover.jpg"],
   "scripts": {
     "test": "node --test test/*.test.js",
     "demo": "node examples/demo.js",
