@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { load, save } from './store.js'
 import { track, guard, check, update, select } from './facts.js'
@@ -19,7 +20,7 @@ Use plain strings or JSON scalars. Price and amount pin sibling currency,
 period, basis and unit when present. A failed condition blocks acceptance.
 Only name a currency if the selected evidence supports it.
 A question alone queues research. Repeat track with a source to resolve it.
-Use --json for agents and --offline to forbid network access.
+Use --json for agents, --offline to forbid network access and --version for the version.
 Run in the folder containing facts.lock. Check and diff exit 1 on changes,
 2 on pending questions or errors, and 0 when current.`
 
@@ -33,6 +34,7 @@ function args() {
       json: { type: 'boolean' },
       offline: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
+      version: { type: 'boolean' },
       source: { type: 'string' },
       pointer: { type: 'string' },
       line: { type: 'string' },
@@ -43,6 +45,7 @@ function args() {
   })
   const [command, target] = positionals
   if (values.help || command === 'help' || !input.length) return { command: 'help', values }
+  if (values.version) return { command: 'version', values }
   if (
     !['track', 'guard', 'list', 'check', 'diff', 'update', 'history'].includes(command) ||
     positionals.length > 2
@@ -85,6 +88,10 @@ async function main() {
   const { command, target, values } = args()
   const json = (obj) => console.log(JSON.stringify(obj, null, 2))
   if (command === 'help') return values.json ? json({ help }) : console.log(help)
+  if (command === 'version') {
+    const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
+    return values.json ? json({ version }) : console.log(version)
+  }
   const state = await load(command === 'track')
   const { lock } = state
   if (command === 'track' || command === 'guard') {
