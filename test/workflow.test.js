@@ -460,3 +460,10 @@ test('accepted IDs reflect only appended revisions and only appear after a succe
   assert.deepEqual(batch.acceptedIds, ['quantity', 'unit'])
   assert.equal(run(0, 'check').outcome, undefined)
 })
+
+test('--version matches package.json', () => {
+  const { version } = JSON.parse(readFileSync('package.json', 'utf8'))
+  const result = spawnSync(process.execPath, ['src/cli.js', '--version'], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout.trim(), version)
+})
