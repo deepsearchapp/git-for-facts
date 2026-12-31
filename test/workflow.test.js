@@ -400,6 +400,27 @@ test('currency evidence can come from an automatic guard, a rate key, a line or 
   assert.match(run(2, 'check').results[2].error, /Unverified currency USD/)
 })
 
+test('currency evidence can come from camelCase fields and a priceCurrency condition', (t) => {
+  const { run, write } = workspace(t)
+  write(
+    'offer.json',
+    '{"priceUsd":25,"USDPrice":25,"monthlyUSD":25,"price":25,"priceCurrency":"USD","price_currency":"USD"}',
+  )
+  const track = (code, question, ptr, ...opts) =>
+    run(code, 'track', question, '--source', 'offer.json', '--pointer', ptr, ...opts)
+  for (const ptr of ['/priceUsd', '/USDPrice', '/monthlyUSD']) {
+    track(0, 'Price in USD at ' + ptr.slice(1).toLowerCase() + '?', ptr)
+    assert.match(track(2, 'Price in EUR?', ptr).error, /Unverified currency EUR/)
+  }
+  for (const key of ['priceCurrency', 'price_currency']) {
+    const condition = ['--expect', '/' + key + '=USD']
+    assert.match(track(2, 'Price in EUR?', '/price', ...condition).error, /Unverified currency EUR/)
+    track(0, 'Price in USD with ' + key + ' pinned?', '/price', ...condition)
+  }
+  run(0, 'check')
+  assert.match(track(2, 'Unpinned price in USD?', '/price').error, /Unverified currency USD/)
+})
+
 test('stale JSON and terminal reports identify the observed change without leaking a replacement ID', (t) => {
   const { run, lock, add, plan, cwd } = workspace(t)
   plan(1)

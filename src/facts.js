@@ -211,7 +211,9 @@ function verifyCurrency(question, rule, value) {
   const claims = currencies(question)
   if (!claims.size) return
   const field = pointer?.split('/').at(-1)
-  const evidence = currencies(line ?? field)
+  // Field names such as priceUsd or USDPrice join the code to other words.
+  const words = field?.replace(/([a-z])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, '$& ')
+  const evidence = currencies(line ?? words)
   if (typeof value === 'string') {
     for (const code of currencies(value)) evidence.add(code)
   }
@@ -221,7 +223,7 @@ function verifyCurrency(question, rule, value) {
     if (!pointer.startsWith(path.slice(0, path.lastIndexOf('/') + 1))) continue
     const key = path.split('/').at(-1)
     if (
-      /^(currency(_?code)?|unit|denomination)$/i.test(key) ||
+      /^((price_?)?currency(_?code)?|unit|denomination)$/i.test(key) ||
       (key === 'base' && currencyCodes.has(field))
     ) {
       for (const code of currencies(unit)) evidence.add(code)
