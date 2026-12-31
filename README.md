@@ -41,6 +41,8 @@ facts list
 facts check --json
 ```
 
+**On Windows**, run these commands in Git Bash and leave out the first slash of a JSON path, as in `--pointer version` or `--expect pro/currency=USD`. Git Bash would turn a leading slash into a folder path.
+
 You can also run `node /path/to/git-for-facts/src/cli.js` directly. For a persistent `facts` command, install the local checkout with `npm install --global .` from the project root.
 
 ## Review a change yourself
