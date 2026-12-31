@@ -43,6 +43,8 @@ test('only public HTTPS sources without credentials or URL parameters', async ()
   for (const url of [
     'http://example.com',
     'https://u:p@example.com',
+    'https://@example.com',
+    'https://u@example.com/@scope/name',
     'https://example.com:8080',
     'https://example.com?a=b',
     'https://example.com/#key',
@@ -69,6 +71,15 @@ test('only public HTTPS sources without credentials or URL parameters', async ()
     await assert.rejects(publicAddress('test', lookup('1.1.1.1', ip)))
   }
   assert.equal(await publicAddress('test', lookup('1.1.1.1')), '1.1.1.1')
+})
+
+test('an @ in the path is not a credential', () => {
+  for (const url of [
+    'https://registry.npmjs.org/@types/node/latest',
+    'https://unpkg.com/react@18.2.0/package.json',
+  ]) {
+    assert.equal(sourceName(url), url)
+  }
 })
 
 test('one read per source per run and no churn on unrelated content', async () => {
