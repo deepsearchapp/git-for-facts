@@ -50,7 +50,7 @@ export function sourceName(input) {
       url.port ||
       url.hash ||
       url.search ||
-      /[?#@\\]/.test(input) ||
+      /[?#\\]|^https:\/\/[^/]*@/.test(input) ||
       !/^[a-z0-9.-]+$/.test(url.hostname) ||
       !url.hostname.includes('.') ||
       /^[0-9.]+$/.test(url.hostname) ||
