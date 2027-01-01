@@ -14,6 +14,14 @@ function validatePointer(path) {
     throw Error('Use a JSON pointer like /plan/monthly')
 }
 
+function typedPointer(path) {
+  if (/^[a-z]:[\\/]/i.test(path))
+    throw Error(
+      'Git Bash turned the JSON pointer into a Windows path. Leave out its first slash, like plan/monthly',
+    )
+  return path.startsWith('/') ? path : '/' + path
+}
+
 function rule(source, pointer, line, expect) {
   if ((pointer === undefined) === (line === undefined))
     throw Error('Choose one of --pointer or --line')
@@ -101,7 +109,7 @@ function conditions(args, existing = {}) {
   for (const arg of args) {
     const split = arg.indexOf('=')
     if (split < 1) throw Error('Use --expect /path=VALUE')
-    const path = arg.slice(0, split)
+    const path = typedPointer(arg.slice(0, split))
     validatePointer(path)
     if (Object.hasOwn(expect, path)) throw Error('Already guarded or duplicate condition: ' + path)
     const raw = arg.slice(split + 1)
@@ -111,7 +119,10 @@ function conditions(args, existing = {}) {
     } catch {
       throw Error(
         `Invalid --expect value for ${path}. Use a safe number, boolean or string. ` +
-          `Quote dates as JSON strings, e.g. --expect '/date="2025-01-06"'.`,
+          `Quote dates as JSON strings, e.g. --expect '/date="2025-01-06"'.` +
+          (process.platform === 'win32'
+            ? ` Windows PowerShell 5.1 needs --expect '/date=\\"2025-01-06\\"'.`
+            : ''),
       )
     }
   }
@@ -322,7 +333,8 @@ export async function track(lock, question, options) {
   validate(lock)
   if (options.expect && !options.pointer) throw Error('--expect requires --pointer')
   if (options.source !== undefined || options.line !== undefined || options.pointer !== undefined) {
-    const selector = rule(options.source, options.pointer, options.line, conditions(options.expect))
+    const pointer = options.pointer && typedPointer(options.pointer)
+    const selector = rule(options.source, pointer, options.line, conditions(options.expect))
     const data = await readSource(selector.source, options.offline)
     const value = selector.pointer
       ? readJSON(parseDocument(data), selector, true)

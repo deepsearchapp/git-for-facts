@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import {
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   writeFileSync,
@@ -333,6 +334,41 @@ test('explicit conditions check exact scalar types, escaped paths and row identi
     write('facts.lock', JSON.stringify(state))
     run(2, 'list')
   }
+})
+
+test('paths typed in Windows shells reach the same field and file', (t) => {
+  const { run, write, lock, file } = workspace(t)
+  write('plans.json', JSON.stringify({ pro: { amount: 25, currency: 'USD' } }))
+  const track = ['track', 'How much?', '--id', 'pro', '--source', 'plans.json']
+  const root = 'C:/Program Files/Git'
+  for (const args of [
+    ['--pointer', root + '/pro/amount'],
+    ['--pointer', '/pro/amount', '--expect', root + '/pro/currency=USD'],
+  ]) {
+    assert.match(run(2, ...track, ...args).error, /Git Bash.*Leave out its first slash/)
+    assert.equal(existsSync(file('facts.lock')), false)
+  }
+  run(0, ...track, '--pointer', 'pro/amount', '--expect', 'pro/currency=USD')
+  assert.deepEqual(JSON.parse(lock()).facts[0].rule, {
+    source: 'plans.json',
+    pointer: '/pro/amount',
+    expect: { '/pro/currency': 'USD' },
+  })
+
+  mkdirSync(file('docs'))
+  write('docs/plan.json', '{"value":1}')
+  const nested = ['track', 'Nested?', '--id', 'nested', '--pointer', '/value', '--source']
+  if (process.platform !== 'win32') return run(2, ...nested, '.\\docs\\plan.json')
+  run(0, ...nested, '.\\docs\\plan.json')
+  assert.equal(JSON.parse(lock()).facts[1].rule.source, 'docs/plan.json')
+  run(2, 'track', 'Outside?', '--source', '..\\plan.json', '--pointer', '/value')
+})
+
+test('a source saved as UTF-16 is read', (t) => {
+  const { run, write } = workspace(t)
+  write('notes.txt', Buffer.from('\uFEFFPlan: Pro\r\nPrice: 20 €\r\n', 'utf16le'))
+  run(0, 'track', 'How much?', '--source', 'notes.txt', '--line', 'Price: {value} €')
+  assert.equal(run(0, 'list').facts[0].history[0].value, '20')
 })
 
 test('currency claims need evidence on new, pending and previously accepted questions', (t) => {

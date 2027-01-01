@@ -60,7 +60,7 @@ export function sourceName(input) {
     }
     return url.href
   }
-  const name = input.replace(/^\.\//, '')
+  const name = input.replaceAll(sep, '/').replace(/^\.\//, '')
   if (
     name.split('/').some((part) => !part || part.startsWith('.') || /[:\\]/.test(part)) ||
     name === 'facts.lock'
@@ -155,5 +155,6 @@ export async function readSource(name, offline) {
   const web = source.startsWith('https://')
   if (web && offline) throw Error('Remote source disabled by --offline')
   const bytes = web ? await remote(new URL(source)) : await local(source)
-  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : 'utf-8'
+  return new TextDecoder(encoding, { fatal: true }).decode(bytes)
 }
