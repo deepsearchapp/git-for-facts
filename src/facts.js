@@ -22,6 +22,8 @@ function typedPointer(path) {
   return path.startsWith('/') ? path : '/' + path
 }
 
+const oneLine = (text) => text?.trim().replace(/\s+/g, ' ')
+
 function rule({ source, pointer, line, text, expect }) {
   if ([pointer, line, text].filter((selector) => selector !== undefined).length !== 1)
     throw Error('Choose one of --pointer, --line or --text')
@@ -470,14 +472,17 @@ export async function track(lock, question, options) {
     (existing && id !== existing.id) ||
     (!existing && lock.facts.some((f) => f.id === id))
   ) {
-    throw Error('Already tracked. Use check to review changes or choose a distinct question and ID')
+    throw Error(
+      'Already tracked. Use check to review changes, guard to follow a source that moved, ' +
+        'or choose a distinct question and ID',
+    )
   }
   const f = existing ?? { id, question: question.trim(), rule: null, history: [] }
   if (!existing) lock.facts.push(f)
   validate(lock)
   if (options.expect && !options.pointer) throw Error('--expect requires --pointer')
   const { source, line } = options
-  const text = options.text?.trim().replace(/\s+/g, ' ')
+  const text = oneLine(options.text)
   if ([source, line, text, options.pointer].some((option) => option !== undefined)) {
     const pointer = options.pointer && typedPointer(options.pointer)
     const expect = conditions(options.expect, pointer)
@@ -511,24 +516,35 @@ function rename({ pointer, expect }, next) {
   return { pointer: next, expect: expect && Object.fromEntries(Object.entries(expect).map(move)) }
 }
 
+// Change how a fact is read and keep its history.
 export async function guard(lock, id, options) {
-  if (!id || !(options.expect?.length || options.pointer))
-    throw Error('Use facts guard ID --expect /path=VALUE or --pointer /list/name=VALUE/field')
+  const names = ['source', 'pointer', 'line', 'text', 'expect']
+  const given = names.filter((name) => options[name] !== undefined)
+  if (!id || !given.length)
+    throw Error(
+      'Use facts guard ID with --expect /path=VALUE, --pointer /list/name=VALUE/field, ' +
+        '--source PATH_OR_URL or --text',
+    )
   const fact = select(lock, id)[0]
-  if (!fact.rule?.pointer) throw Error('Only JSON pointer rules can be guarded')
-  const { source } = fact.rule
-  const { pointer, expect } = options.pointer
-    ? rename(fact.rule, typedPointer(options.pointer))
-    : fact.rule
-  const next = rule({
-    source,
-    pointer,
-    expect: options.expect ? conditions(options.expect, pointer, expect) : expect,
-  })
-  const value = extract(await readSource(source, options.offline), next)
-  verifyCurrency(fact.question, next, value)
+  const { rule: old, question, history } = fact
+  if (!old) throw Error('Question pending. Repeat track with --source and a selector')
+  const isJson = old.pointer !== undefined
+  const other = given.find((name) => (isJson ? /line|text/ : /pointer|expect/).test(name))
+  const kind = isJson ? 'text' : 'JSON'
+  if (other)
+    throw Error('--' + other + ' needs a fact read from ' + kind + '. Track another question')
+  let { pointer, expect, line, text } = old
+  if (given.includes('pointer')) ({ pointer, expect } = rename(old, typedPointer(options.pointer)))
+  if (options.expect) expect = conditions(options.expect, pointer, expect)
+  if (given.includes('line') || given.includes('text')) ({ line, text } = options)
+  const source = options.source ?? old.source
+  const next = rule({ source, pointer, expect, line, text: oneLine(text) })
+  const data = await readSource(next.source, options.offline, text !== undefined)
+  const value = extract(data, next)
+  verifyCurrency(question, next, value)
   fact.rule = next
-  return fact
+  // Another value is only shown here. Accepting it takes a review.
+  return value === history.at(-1).value ? fact : { ...fact, changed: value }
 }
 
 export async function check(lock, id, offline, read = readSource) {

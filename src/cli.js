@@ -10,6 +10,8 @@ const help = `Git for Facts   /   Version the answers your agents depend on
   facts track "Question?" [--id NAME] [--source PATH_OR_URL SELECTOR]
   facts guard ID --expect /path=VALUE  Add conditions to a JSON rule
   facts guard ID --pointer /list/sku=pro/price  Name a list entry instead of its position
+  facts guard ID --source PATH_OR_URL  Follow a source that moved
+  facts guard ID --text "New words {value}"  Follow a page that was rewritten
   facts read PATH_OR_URL           Show the text in which --text looks
   facts list [ID]                  Show accepted answers and pending questions
   facts check [ID]                 Check sources without writing
@@ -60,8 +62,9 @@ function args() {
     throw Error('Unknown command or extra arguments. See facts --help')
   }
   const allowed = ['json', 'offline']
-  if (command === 'track') allowed.push('source', 'line', 'text', 'id')
-  if (command === 'track' || command === 'guard') allowed.push('pointer', 'expect')
+  if (command === 'track') allowed.push('id')
+  if (command === 'track' || command === 'guard')
+    allowed.push('source', 'pointer', 'line', 'text', 'expect')
   if (command === 'update') allowed.push('accept')
   const seen = new Set()
   for (const token of tokens.filter((t) => t.kind === 'option')) {
@@ -111,6 +114,10 @@ async function main() {
     await save(state)
     if (values.json) return json(fact)
     showFact(fact, false)
+    if (fact.changed !== undefined)
+      console.log(
+        '  The source has ' + quote(fact.changed) + ' now. Review it with facts diff ' + fact.id,
+      )
     if (!fact.position) return
     const { position, rule } = fact
     const list = position.slice(0, position.lastIndexOf('/'))
@@ -168,6 +175,8 @@ async function main() {
     )
   } else if (result.code === 2) {
     console.log('\nReview blocked. Resolve errors or check a single ID.')
+    if (result.results.some((r) => r.error && /^(HTTP (30|404|410)|No match)/.test(r.error)))
+      console.log('If a source moved or was rewritten, run facts guard ID with --source or --text.')
   } else if (!writing) {
     console.log('All selected facts are current.')
   }
