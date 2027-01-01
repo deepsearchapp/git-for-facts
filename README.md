@@ -155,7 +155,7 @@ jobs:
       - run: node .claude/skills/git-for-facts/src/cli.js check
 ```
 
-The run fails if a value changed or couldn't be checked. Its log names the value and the command for the next step. GitHub can [notify you about failed runs](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs). Some sites answer GitHub's servers differently than your computer, or not at all, so start the workflow by hand once.
+The run fails if a value changed or couldn't be checked. Its log names the value and the command for the next step. GitHub can [notify you about failed runs](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs). In a public repository, it [turns the schedule off](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule) after 60 days without activity, so a silent check may have stopped. Some sites answer GitHub's servers differently than your computer, or not at all, so start the workflow by hand once.
 
 Without GitHub, let your own scheduler, such as cron, run `facts check` in the folder with `facts.lock`. Exit code 1 stands for a changed value and 2 for one that couldn't be checked.
 
