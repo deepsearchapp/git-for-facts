@@ -98,7 +98,7 @@ async function remote(url) {
         signal,
         lookup: (_name, _opts, callback) => callback(null, ip, 4),
         headers: {
-          'User-Agent': 'Git-for-Facts/1.0',
+          'User-Agent': 'Git-for-Facts/1.1',
           Accept: 'application/json, text/plain, text/markdown',
         },
       },
