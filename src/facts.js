@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto'
+import { facts } from './command.js'
 import { clean, sourceName, readSource } from './source.js'
 
 const hash = (data) => createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 16)
 const slot = '{value}'
+const several = '{lines}'
+const limit = 1024
 const record = (obj) => obj && typeof obj === 'object' && !Array.isArray(obj)
 const fields = (obj, keys) =>
   record(obj) &&
@@ -41,9 +44,13 @@ function rule({ source, pointer, line, text, expect }) {
   }
   if (expect !== undefined) throw Error('--expect requires --pointer')
   if (text !== undefined) {
-    const parts = clean(text, 'Text').split(slot)
-    if (parts.length !== 2 || !/[\p{L}\p{N}]/u.test(parts[0]))
-      throw Error('Use a piece of the text with one {value} and the words before it')
+    const parts = clean(text, 'Text').split(/\{(?:value|lines)\}/)
+    const needed = text.includes(several) ? parts : parts.slice(0, 1)
+    if (parts.length !== 2 || needed.some((words) => !/[\p{L}\p{N}]/u.test(words)))
+      throw Error(
+        'Use a piece of the text with one {value} and the words before it, ' +
+          'or with {lines} between the words before and after a list',
+      )
     return { source, text }
   }
   if (
@@ -57,7 +64,7 @@ function rule({ source, pointer, line, text, expect }) {
 }
 
 function scalar(value) {
-  if (typeof value === 'string') return clean(value, 'Answer', 1024)
+  if (typeof value === 'string') return clean(value, 'Answer', limit)
   if (
     typeof value === 'boolean' ||
     (Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER)
@@ -245,7 +252,7 @@ function readJSON(doc, selector, baseline = false) {
       const path = parent + '/' + key
       if (!Object.hasOwn(object, key) || Object.hasOwn(selector.expect ?? {}, path)) continue
       if (!baseline)
-        throw Error('Unverified context at ' + path + '. Use facts guard ID --expect /path=VALUE')
+        throw Error(`Unverified context at ${path}. Use ${facts} guard ID --expect /path=VALUE`)
       selector.expect ??= {}
       selector.expect[path] = pinnedValue(doc, path)
     }
@@ -289,36 +296,93 @@ function valuesIn(data, template, edge) {
   return new Set(nearest.flatMap(({ value }) => value ?? []))
 }
 
-function findText(data, template) {
-  let values = valuesIn(data, template, edge)
+// All that stands between two pieces of text, on one line.
+function linesIn(data, [before, after], edge) {
+  const places = (words) => [...data.matchAll(new RegExp(edge + literal(words) + edge, 'giu'))]
+  const ends = places(after)
+  let next = 0
+  const pieces = places(before).map(({ 0: found, index }) => {
+    const from = index + found.length
+    while (ends[next]?.index < from) next++
+    return { index, from, end: ends[next]?.index }
+  })
+  const nearest = pieces.filter((piece, i) => !(pieces[i + 1]?.index < piece.end))
+  const border = new RegExp('^[' + marks + ']+|[' + marks + ']+$', 'g')
+  const tidy = (text) => text.replace(border, '').replace(/[\s¶]+/g, ' ')
+  return new Set(nearest.flatMap(({ from, end }) => tidy(data.slice(from, end ?? from)) || []))
+}
+
+// After a rewrite, some of the words still stand near each other. Show the place that has the most of
+// them, with at least one from before the value. Rare words count more than common ones.
+function closest(data, parts) {
+  const wordsOf = (text) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu))
+  const before = wordsOf(parts[0])
+  const wanted = [...wordsOf(parts.join(' '))]
+  const pieces = (data.match(/[^\n]{1,80}(?!\S)|[^\n]{1,80}/g) ?? []).slice(0, 100000)
+  const count = new Map()
+  const shared = pieces.map((piece) => {
+    const words = wordsOf(piece)
+    const found = wanted.filter((word) => words.has(word))
+    for (const word of found) count.set(word, (count.get(word) ?? 0) + 1)
+    return found
+  })
+  let best = { score: 0 }
+  for (let from = 0; from < pieces.length; from++) {
+    const words = new Set()
+    for (let size = 0; size < 3 && shared[from].length && shared[from + size]; size++) {
+      for (const word of shared[from + size]) words.add(word)
+      if (before.isDisjointFrom(words)) continue
+      let score = -size / 100
+      for (const word of words) score += Math.log(1 + pieces.length / count.get(word))
+      if (score > best.score) best = { score, from }
+    }
+  }
+  return best.score && oneLine(pieces.slice(best.from, best.from + 6).join(' ')).slice(0, 300)
+}
+
+function findText(data, text) {
+  // The bullet of a list is gone from the text in which this looks.
+  const template = text.replace(/^[-+•]\s+/, '')
+  const all = template.includes(several)
+  const parts = template.split(all ? several : slot)
+  const find = (edge) => (all ? linesIn(data, parts, edge) : valuesIn(data, template, edge))
+  let values = find(edge)
   // Some pages have no space between two words.
-  if (!values.size) values = valuesIn(data, template, '')
-  if (values.size === 1) return [...values][0]
-  if (values.size) {
-    const some = [...values].slice(0, 3).map((value) => JSON.stringify(value))
+  if (!values.size) values = find('')
+  const [value] = values
+  if (values.size > 1) {
+    const some = [...values].slice(0, 3).map((value) => JSON.stringify(value.slice(0, 200)))
     throw Error(
       'The text has several values: ' +
         some.join(', ') +
         '. Add more of the words before the value',
     )
   }
+  if (all && value?.length > limit)
+    throw Error(
+      `There are ${value.length} characters between these words. Choose a part with up to ${limit}`,
+    )
+  if (values.size) return value
+  const between = !all && parts[1].trim() && [...linesIn(data, parts, edge)][0]
+  if (between && between.length <= limit)
+    throw Error(
+      `No matching text. Between these words the source has "${between.slice(0, 300)}", which is more ` +
+        'than one value. Add more of the words around the one you mean, or take all with {lines} ' +
+        'instead of {value}',
+    )
   // Say how far the template fits, and what the source has there instead.
-  const words = template.split(slot)[0].trim().split(/\s+/)
-  while (words.length) {
-    const found = new RegExp(edge + literal(words.join(' ')) + edge, 'iu').exec(data)
-    if (found) {
-      const next = data.slice(found.index + found[0].length, found.index + found[0].length + 200)
-      throw Error(
-        'No matching text. After "' +
-          words.join(' ') +
-          '" the source has "' +
-          next.trim().replace(/\s+/g, ' ').slice(0, 100) +
-          '"',
-      )
-    }
-    words.pop()
+  const before = parts[0].trim().split(/\s+/)
+  for (let size = before.length; size >= Math.max(1, before.length * 0.6); size--) {
+    const start = before.slice(0, size).join(' ')
+    const found = new RegExp(edge + literal(start) + edge, 'iu').exec(data)
+    if (!found) continue
+    const next = data.slice(found.index + found[0].length, found.index + found[0].length + 200)
+    throw Error(
+      `No matching text. After "${start}" the source has "${oneLine(next).slice(0, 100)}"`,
+    )
   }
-  throw Error('No matching text')
+  const place = closest(data, parts)
+  throw Error('No matching text' + (place ? `. The closest place has "${place}"` : ''))
 }
 
 export function extract(data, selector) {
@@ -361,11 +425,13 @@ function verifyCurrency(question, rule, value) {
   const claims = currencies(question)
   if (!claims.size) return
   const field = pointer?.split('/').at(-1)
-  // Field names such as priceUsd or USDPrice join the code to other words.
+  // Field names such as priceUsd or USDPrice join the code to other words. So do pages without a
+  // space between two words, as in inUSD.
   const words = field?.replace(/([a-z])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, '$& ')
-  const evidence = currencies(line ?? text ?? words)
+  const apart = (text) => text.replace(/(?<![A-Z])[A-Z]{3}(?![A-Z])/g, ' $& ')
+  const evidence = currencies(apart(line ?? text ?? words))
   if (typeof value === 'string') {
-    for (const code of currencies(value)) evidence.add(code)
+    for (const code of currencies(apart(value))) evidence.add(code)
   }
   // A list entry named by its currency has that currency.
   const parts = pointer ? segments(pointer) : []
@@ -393,12 +459,15 @@ function verifyCurrency(question, rule, value) {
       !currencyCodes.has(field)
     )
       continue
-    if (!evidence.has(code))
+    if (!evidence.has(code)) {
+      const proof = pointer
+        ? 'Pin a matching currency field with --expect'
+        : 'Add the words that name it to --' + (line === undefined ? 'text' : 'line')
       throw Error(
-        'Unverified currency ' +
-          code +
-          '. Pin a matching currency field with --expect, track the raw value without a currency label, or leave the question pending.',
+        `Unverified currency ${code}. The question names it, but the selected source doesn't. ${proof}, ` +
+          'leave the currency out of the question, or leave the question pending.',
       )
+    }
   }
 }
 
@@ -522,7 +591,7 @@ export async function guard(lock, id, options) {
   const given = names.filter((name) => options[name] !== undefined)
   if (!id || !given.length)
     throw Error(
-      'Use facts guard ID with --expect /path=VALUE, --pointer /list/name=VALUE/field, ' +
+      `Use ${facts} guard ID with --expect /path=VALUE, --pointer /list/name=VALUE/field, ` +
         '--source PATH_OR_URL or --text',
     )
   const fact = select(lock, id)[0]
@@ -544,7 +613,7 @@ export async function guard(lock, id, options) {
   verifyCurrency(question, next, value)
   fact.rule = next
   // Another value is only shown here. Accepting it takes a review.
-  return value === history.at(-1).value ? fact : { ...fact, changed: value }
+  return { ...fact, status: value === history.at(-1).value ? 'unchanged' : 'changed', value }
 }
 
 export async function check(lock, id, offline, read = readSource) {
@@ -588,7 +657,7 @@ export async function check(lock, id, offline, read = readSource) {
 
 export async function update(lock, id, options) {
   const selection = id ?? null
-  const diff = 'facts diff' + (id ? ' ' + id : '') + (options.offline ? ' --offline' : '')
+  const diff = facts + ' diff' + (id ? ' ' + id : '') + (options.offline ? ' --offline' : '')
   const reject = (reason, error, results = []) => ({
     code: 2,
     outcome: 'rejected',

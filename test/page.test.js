@@ -83,6 +83,28 @@ test('a failed match says what the source has there', () => {
   fail('Basic {value} a month', { message: 'No matching text' })
 })
 
+test('a rewritten place is shown although only some of its words are left', () => {
+  const data =
+    'About memory\nMemory and more\nLimits\nFunction memory\n128 MB to 10 GB in 1-MB steps'
+  const fail = (text, error) => assert.throws(() => pick(data, text), error)
+  fail('You can set the memory from 128 MB to {value} here', /has "Function memory 128 MB to 10 GB/)
+  // Words from after the value say nothing about what it is.
+  fail('Storage {value} in 1-MB steps', { message: 'No matching text' })
+})
+
+test('{lines} takes a whole list, however it is laid out', () => {
+  const list =
+    'Requirements¶\nNode.js 22 or 24\nmacOS 14,  Windows 11\nWhat is next\nRequirements vary'
+  assert.equal(
+    pick(list, 'Requirements {lines} What is next'),
+    'Node.js 22 or 24 macOS 14, Windows 11',
+  )
+  assert.equal(pick(list.replaceAll('\n', ' '), 'Node.js {lines} macOS'), '22 or 24')
+  assert.throws(() => pick(list, 'Requirements {value} What is next'), /take all with \{lines\}/)
+  assert.throws(() => pick('A 1 Z A 2 Z', 'A {lines} Z'), /several values: "1", "2"/)
+  assert.throws(() => pick(`A ${'b '.repeat(600)}Z`, 'A {lines} Z'), /1199 characters/)
+})
+
 test('sources built to be slow do not hang', () => {
   const start = performance.now()
   for (const part of ['![', '[a](', '[a](b', '**', '_', '| ', '- '])
@@ -90,6 +112,8 @@ test('sources built to be slow do not hang', () => {
   for (const part of ['<', '<a ', '<div hidden>', '<svg>', '&#']) pageText(part.repeat(100000))
   markdownText('>'.repeat(8 * 1024 * 1024))
   assert.throws(() => pick('a '.repeat(100000), 'a {value} b'), /No matching text/)
+  assert.throws(() => pick('a\n'.repeat(4000000), 'a b c {value} b'), /No matching text/)
+  assert.throws(() => pick('a z '.repeat(1000000), 'a {lines} b'), /No matching text/)
   assert.ok(performance.now() - start < 15000)
 })
 

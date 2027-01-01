@@ -64,6 +64,7 @@ This stores `60`. **Compare the value with the page in your browser.** The CLI r
 - Begin with words that name what you mean, such as the plan. They can come from several lines, as in `--text 'Pro For growing teams {value} per seat'`.
 - Line breaks, spaces, capital letters, the marks of Markdown and the form of quotes and dashes don't matter. A new design doesn't disturb a check as long as the words stay.
 - If the words lead to several values, the CLI lists them so that you can add more words. If they don't match, it shows what the page says at that place.
+- For a list or a paragraph, put `{lines}` between the words before and after it, as in `--text 'System requirements {lines} What is next'`. A new, changed or missing entry then needs a review.
 
 **If the page moves or words things differently**, the check fails and says what it found. Find the answer again. Then give the rule its new address with `facts guard github-limit --source URL`, or its new words with `facts guard github-limit --text 'New words {value}'`. The ID, the accepted value and the history stay. If the source has another value now, `guard` shows it, and it needs a review like any other change.
 
@@ -79,7 +80,7 @@ printf '%s\n' 'Pro costs $25 per seat per month.' > pricing.md
 facts diff pro
 ```
 
-Read the diff. Run the exact `facts update pro --accept …` command it prints if the scope, units and answer are still right. Then run `facts history pro`. The previous answer stays in the history, even if the price later goes back to $20.
+Read the diff. Run the exact command it prints, which ends in `update pro --accept …`, if the scope, units and answer are still right. Then run `facts history pro`. The previous answer stays in the history, even if the price later goes back to $20.
 
 **A review ID belongs to the selection you checked.** Update reads the sources again and compares the proposed changes and the selected history. If the value moved again, the lockfile changed for that selection, or a source is unavailable, the update fails. Recheck before proceeding. The ID guards against stale reviews. It provides no authentication or proof of truth.
 
@@ -130,6 +131,31 @@ The CLI checks explicit currency labels when recording, guarding or rechecking a
 
 This check recognizes common currency codes, US dollars and euros, plus uppercase ISO codes in pricing contexts. It cannot interpret every language, symbol or ambiguous abbreviation. Verify the scope yourself and keep unsupported units out of the question.
 
+## Check on a schedule
+
+The CLI checks only when something runs it. In a GitHub repository, that can be a workflow. Commit `facts.lock` and the folder of the skill, and save this as `.github/workflows/facts.yml`:
+
+```yaml
+name: Facts
+on:
+  schedule:
+    - cron: '17 6 * * *' # every day at 06:17 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node .claude/skills/git-for-facts/src/cli.js check
+```
+
+The run fails if a value changed or couldn't be checked. Its log names the value and the command for the next step. GitHub can [notify you about failed runs](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs). Some sites answer GitHub's servers differently than your computer, or not at all, so start the workflow by hand once.
+
 ## Give an agent a question
 
 ```sh
@@ -161,14 +187,14 @@ Omitting the ID selects all facts. A failed source blocks a batch. Check and upd
 
 - **JSON.** Use `--pointer /plans/id=pro/monthly`. Escape a slash as `~1` and a tilde as `~0`. Choose a single string, number or boolean. Strings and numbers compare separately. Duplicate keys, null, missing paths, lossy numbers and non-scalar answers fail. Prefer object keys and named list entries over positions.
 - **Text.** Use `--line 'Free quota: {value} requests per minute'`. One trimmed line must match the literal template. The captured text must be nonempty. Choose enough surrounding text to pin down currency, period and plan. A missing or ambiguous match needs review.
-- **Web pages and documents.** Use `--text 'Pro plan {value} per month'` for a piece of a web page, a Markdown file or plain text. It needs words before `{value}`. Without words after it, the value ends with its line. It can have up to 200 characters. The CLI leaves out scripts, parts marked as hidden and the marks of Markdown. For a file, the name decides how it is read, such as `.html` or `.md`.
+- **Web pages and documents.** Use `--text 'Pro plan {value} per month'` for a piece of a web page, a Markdown file or plain text. It needs words before `{value}`. Without words after it, the value ends with its line. It can have up to 200 characters. `{lines}` stands for up to 1,024 characters on any number of lines and needs words on both sides. The CLI leaves out scripts, parts marked as hidden and the marks of Markdown. For a file, the name decides how it is read, such as `.html` or `.md`.
 - **Local.** Use a relative path below the current folder. Hidden paths, symlinks and traversal are refused. Updating a local snapshot is your responsibility.
 - **Remote.** Use a direct public HTTPS URL serving UTF-8 JSON, plain text, Markdown or CSV, or with `--text` a web page. No custom ports, parameters, authentication or scripts. Redirects are not followed, but the error names the new address. Public IPv4 resolution is required. Each unique source is read once per check. The request timeout is 12 seconds. Files and responses are limited to 2 MiB, or 8 MiB with `--text`. Answers must fit on one printable line up to 1,024 characters.
 - **Behind a proxy.** Requests go through the proxy in `HTTPS_PROXY` if there is one. A name that your computer can't look up is left to the proxy. If a cloud session limits network access, allow the hosts of your sources there first.
 
 ### Automation and trust
 
-Use `--json` for structured output. `check` and `diff` emit a results array, review ID or null, and exit code on stdout. Each result reports `unchanged`, `changed`, `pending` or `unavailable`. A changed result has `position` if its pointer reads a list position. `track` returns `position` as well, and `entryPointer` if it can name the entry. `guard` returns `changed` with the value in the source if that isn't the accepted one. Fatal input and update errors go to stderr.
+Use `--json` for structured output. `check` and `diff` emit a results array, review ID or null, and exit code on stdout. Each result reports `unchanged`, `changed`, `pending` or `unavailable`. A changed result has `position` if its pointer reads a list position. `track` returns `position` as well, and `entryPointer` if it can name the entry. `guard` returns the `value` in the source, with the `status` `changed` if it isn't the accepted one. Fatal input and update errors go to stderr.
 
 For `update --json`, use the exit code and `outcome` to decide whether the write succeeded.
 
