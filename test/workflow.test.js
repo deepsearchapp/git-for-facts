@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,7 +14,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { execSync, spawnSync } from 'node:child_process'
 
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url))
 function workspace(t) {
@@ -210,7 +211,7 @@ test('a number on a web page is followed by the words around it', (t) => {
   write('page.html', '<h2>Pro</h2><p>Ask us')
   const gone = run(2, 'check').results[0]
   assert.equal(gone.status, 'unavailable')
-  assert.match(gone.error, /After "Pro" the source has "Ask us"/)
+  assert.match(gone.error, /The closest place has "Pro Ask us"/)
 })
 
 test('a fact follows a page that moved or was rewritten and keeps its history', (t) => {
@@ -221,19 +222,20 @@ test('a fact follows a page that moved or was rewritten and keeps its history', 
   rmSync(file('old.html'))
   write('new.html', '<h1>Pro costs $20 per seat</h1>')
   const moved = run(0, 'guard', 'pro', '--source', 'new.html')
-  assert.deepEqual(moved, { ...fact, rule: { ...fact.rule, source: 'new.html' } })
+  const rule = { ...fact.rule, source: 'new.html' }
+  assert.deepEqual(moved, { ...fact, rule, status: 'unchanged', value: '$20' })
   assert.equal(run(0, 'check').results[0].status, 'unchanged')
   write('new.html', '<p>Pro plan: $25 for each seat')
   const text = spawnSync(process.execPath, [cli, 'check'], { cwd, encoding: 'utf8' }).stdout
-  assert.match(text, /No matching text[^]*run facts guard ID with --source or --text/)
+  assert.match(text, /No matching text[^]*cli\.js guard ID with --source or --text/)
   const before = lock()
   assert.match(run(2, 'guard', 'pro', '--text', 'Pro for {value}').error, /No matching text/)
   assert.equal(lock(), before)
   const rewritten = run(0, 'guard', 'pro', '--text', 'Pro plan: {value} for each\n  seat')
   assert.equal(rewritten.rule.text, 'Pro plan: {value} for each seat')
-  assert.equal(rewritten.changed, '$25')
+  assert.deepEqual([rewritten.status, rewritten.value], ['changed', '$25'])
   assert.deepEqual(rewritten.history, fact.history)
-  assert.equal(JSON.parse(lock()).facts[0].changed, undefined)
+  assert.deepEqual(Object.keys(JSON.parse(lock()).facts[0]), Object.keys(fact))
   run(0, 'update', '--accept', run(1, 'diff').review)
   assert.deepEqual(
     run(0, 'history').facts[0].history.map((x) => x.value),
@@ -272,12 +274,91 @@ test('a piece of text needs one {value} with words before it', (t) => {
   write('page.html', '<p>Pro $20 per seat')
   const fail = (error, question, ...args) =>
     assert.match(run(2, 'track', question, '--source', 'page.html', ...args).error, error)
-  for (const text of ['{value} per seat', '| {value}', 'Pro $20', 'Pro {value} per {value}'])
+  for (const text of [
+    ...['{value} per seat', '| {value}', 'Pro $20', 'Pro {value} per {value}'],
+    ...['Pro {lines}', '{lines} seat', 'Pro {lines} seat {value}'],
+  ])
     fail(/one \{value\} and the words before it/, 'Price?', '--text', text)
   fail(/Choose one of/, 'Price?', '--text', 'Pro {value}', '--line', 'Pro {value}')
   fail(/--expect requires --pointer/, 'Price?', '--text', 'Pro {value}', '--expect', '/a=b')
-  fail(/Unverified currency USD/, 'Price in USD?', '--text', 'Pro {value} per seat')
+  fail(
+    /Unverified currency USD.*words that name it to --text/,
+    'Price in USD?',
+    ...['--text', 'Pro {value} per seat'],
+  )
   assert.equal(existsSync(file('facts.lock')), false)
+  // Some pages have no space between two words.
+  write('page.html', '<span>Price in</span><span>USD</span><p>Pro $20 per seat')
+  run(0, 'track', 'Price in USD?', '--source', 'page.html', '--text', 'Price inUSD Pro {value} per')
+})
+
+test('a command that the tool prints can be copied and run', (t) => {
+  const { write, file, cwd } = workspace(t)
+  for (const name of ['src', 'package.json'])
+    cpSync(new URL('../' + name, import.meta.url), file('my skills/facts/' + name), {
+      recursive: true,
+    })
+  const shell = (command) => execSync(command, { cwd, encoding: 'utf8' })
+  const tool = 'node "my skills/facts/src/cli.js"'
+  const change = (number) => write('a.json', JSON.stringify({ list: [{ id: 'a', number }] }))
+  const diff = (command) =>
+    spawnSync(command + ' diff', { cwd, encoding: 'utf8', shell: true }).stdout
+  const printed = (text, pattern) => pattern.exec(text)[0]
+  change(1)
+  shell(`${tool} track Size? --id size --source a.json --pointer list/0/number`)
+  const byPlace = /node "my skills\/facts\/src\/cli\.js" guard size --pointer '[^']+'/
+  change(2)
+  const update = printed(diff(tool), /node "my skills\/facts\/src\/cli\.js" update --accept \w+/)
+  assert.match(shell(update), /^accepted/)
+  rmSync(file('facts.lock'))
+  const track = `${tool} track Size? --id size --source a.json --pointer list/0/number`
+  const guard = printed(shell(track), byPlace)
+  // The Windows shell doesn't know this kind of quotes.
+  if (process.platform === 'win32') return
+  assert.match(shell(guard), /still has this value/)
+  mkdirSync(file('node_modules/.bin'), { recursive: true })
+  symlinkSync(file('my skills/facts/src/cli.js'), file('node_modules/.bin/facts'))
+  change(3)
+  assert.match(diff('node_modules/.bin/facts'), /run: npx --no-install facts update --accept/)
+})
+
+test('a line that starts with the dash of a Markdown list is no option', (t) => {
+  const { run, write } = workspace(t)
+  write('list.md', '- Node.js: 22 or 24\n')
+  const track = (...rule) => run(0, 'track', 'Node' + rule, '--source', 'list.md', ...rule)
+  assert.equal(track('--line', '- Node.js: {value}').history[0].value, '22 or 24')
+  assert.equal(track('--text', '- Node.js: {value} or').history[0].value, '22')
+})
+
+test('a change in a long list shows the part that changed', (t) => {
+  const { run, write, cwd } = workspace(t)
+  const entry = (i) => `Plan ${i} costs $${i}0 a month`
+  const list = Array.from({ length: 20 }, (_, i) => entry(i))
+  const page = (lines) => write('page.txt', ['Plans', ...lines, 'Questions?'].join('\n'))
+  page(list)
+  run(0, 'track', 'Plans?', '--source', 'page.txt', '--text', 'Plans {lines} Questions')
+  page(list.with(9, 'Plan 9 costs $95 a month'))
+  const { stdout } = spawnSync(process.execPath, [cli, 'diff'], { cwd, encoding: 'utf8' })
+  assert.match(stdout, /\n- "…[^"]{30,}Plan 9 costs \$90 a month[^"]{20,}…"\n/)
+  assert.match(stdout, /\n\+ "…[^"]{30,}Plan 9 costs \$95 a month[^"]{20,}…"\n/)
+  assert.doesNotMatch(stdout, /Plan 1 /)
+  page(list.slice(1))
+  const shorter = spawnSync(process.execPath, [cli, 'diff'], { cwd, encoding: 'utf8' }).stdout
+  assert.match(
+    shorter,
+    /\n- "Plan 0 costs \$00 a month Plan 1 costs [^"]+…"\n\+ "Plan 1 costs [^"]+…"\n/,
+  )
+  assert.equal(run(1, 'diff').results[0].value, list.slice(1).join(' '))
+})
+
+test('a long text that became a number is shown in full', (t) => {
+  const { run, plan, add, cwd } = workspace(t)
+  plan('a'.repeat(300))
+  add()
+  plan(5)
+  const { stdout } = spawnSync(process.execPath, [cli, 'diff'], { cwd, encoding: 'utf8' })
+  assert.match(stdout, /\n- "a{300}"\n\+ 5\n/)
+  assert.equal(run(1, 'diff').results[0].value, 5)
 })
 
 test('a line keeps the marks of a document and a piece of text ignores them', (t) => {
@@ -742,7 +823,7 @@ test('stale JSON and terminal reports identify the observed change without leaki
   assert.equal(result.selection, 'limit')
   assert.equal(result.results[0].previous.value, 1)
   assert.equal(result.results[0].value, 3)
-  assert.match(result.error, /facts diff limit --offline/)
+  assert.match(result.error, /cli\.js diff limit --offline/)
   assert(!JSON.stringify(result).includes(current))
   const p = spawnSync(process.execPath, [cli, ...args, '--offline'], { cwd, encoding: 'utf8' })
   assert.equal(p.status, 2)
@@ -784,6 +865,11 @@ test('accepted IDs reflect only appended revisions and only appear after a succe
   const batch = run(0, 'update', '--accept', run(1, 'diff').review)
   assert.deepEqual(batch.acceptedIds, ['quantity', 'unit'])
   assert.equal(run(0, 'check').outcome, undefined)
+})
+
+test('without a command, the tool shows its help', () => {
+  const { stdout } = spawnSync(process.execPath, [cli], { encoding: 'utf8', timeout: 10000 })
+  assert.match(stdout, /facts track "Question\?"/)
 })
 
 test('--version matches package.json', () => {

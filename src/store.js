@@ -1,5 +1,6 @@
 import { readFile, open, rename, unlink, lstat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { facts } from './command.js'
 import { parseDocument, validate } from './facts.js'
 
 const file = 'facts.lock'
@@ -18,7 +19,7 @@ async function current() {
 export async function load(allowNew = false) {
   const raw = await current()
   if (raw === null) {
-    if (!allowNew) throw Error('No facts.lock here. Start with facts track')
+    if (!allowNew) throw Error(`No facts.lock here. Start with ${facts} track`)
     return { raw, lock: { version: 1, facts: [] } }
   }
   return { raw, lock: validate(parseDocument(raw)) }
