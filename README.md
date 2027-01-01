@@ -61,6 +61,22 @@ Read the diff. Run the exact `facts update pro --accept …` command it prints i
 
 **A review ID belongs to the selection you checked.** Update reads the sources again and compares the proposed changes and the selected history. If the value moved again, the lockfile changed for that selection, or a source is unavailable, the update fails. Recheck before proceeding. The ID guards against stale reviews. It provides no authentication or proof of truth.
 
+## Stay with one entry of a list
+
+Lists gain entries, lose them and change their order. Name the entry you mean instead of its position. `sku=pro` stands for the one entry whose `sku` is `pro`.
+
+```sh
+printf '%s\n' '{"offers":[{"sku":"pro","amount":20},{"sku":"team","amount":45}]}' > offers.json
+facts track 'What does the Pro offer cost?' --id offer \
+  --source offers.json --pointer /offers/sku=pro/amount
+printf '%s\n' '{"offers":[{"sku":"team","amount":45},{"sku":"pro","amount":20}]}' > offers.json
+facts check offer
+```
+
+The check still finds 20. With `/offers/0/amount` it would report 45, the amount of another offer. If no entry or more than one has that `sku`, the fact is unavailable.
+
+Use a position only when the question is about the place, such as the newest release in `/releases/0/tag`. `track` points out a position and offers a name if the entry has one. `check` and `diff` remind you when such an answer changes. To switch an existing fact, run `facts guard offer --pointer /offers/sku=pro/amount`. Its history stays, and conditions on the same entry move along.
+
 ## Keep the price in the right currency
 
 Suppose the number stays at 25 and the currency switches from USD to EUR. Checking just the number would miss the change. Try this in a scratch directory.
@@ -77,7 +93,7 @@ facts check monthly
 The check exits 2 and names `/pro/currency`. A missing or mismatched condition makes the fact unavailable. The CLI issues no review ID for that selection. Replaying an old approval fails without changing history. A separate seat rule can still be checked and updated.
 
 - **Automatic conditions.** When tracking a JSON field named `amount` or `price` (case insensitive), the CLI records any sibling fields named `currency`, `period`, `basis` and `unit` (lowercase) from that first document. Inspect the baseline. The CLI cannot infer the intended terms from your question.
-- **Explicit conditions.** Repeat `--expect /path=VALUE` with any JSON pointer rule. Each condition must match even on the first read. For example, pin `--expect /offers/0/sku=pro` to detect a reordered array. Use JSON numbers and booleans, plain words like USD, or JSON strings such as `--expect '/sku="001"'`. Quote strings starting with digits or looking like JSON. Paths in this option end at the first equals sign.
+- **Explicit conditions.** Repeat `--expect /path=VALUE` with any JSON pointer rule. Each condition must match even on the first read. In a list, name the entry as in the pointer, e.g. `--pointer /offers/sku=pro/amount --expect /offers/sku=pro/region=eu`. Use JSON numbers and booleans, plain words like USD, or JSON strings such as `--expect '/sku="001"'`. Quote strings starting with digits or looking like JSON. After any part shared with the pointer, the path ends at the first equals sign.
 - **Existing rules.** If a price has unverified sibling terms, checks stop. Verify them independently, then run e.g. `facts guard monthly --expect /pro/currency=USD --expect /pro/period=month --expect /pro/basis=seat` for a previously unguarded price. Supply all missing terms together. This adds conditions only, validates them against the current source and preserves the accepted answers. It cannot certify past terms. Review any amount change separately with a fresh diff.
 
 Review IDs cover the selected rules, including their conditions, history and proposed changes. Other fields may change without affecting a review. Add conditions for any other fields that define the answer, including identifiers, region or units. Use a new question and ID for a different contract.
@@ -88,7 +104,7 @@ For example, two daily exchange rates can be identical. To check the rate for a 
 
 A catalog might publish `input_cost_per_token` without specifying a currency. Ask “What input cost per token does this catalog list?” and keep the number in its original units. If the question requires USD, leave it pending until the source supplies evidence. Neither a provider name nor a bare dollar sign establishes USD.
 
-The CLI checks explicit currency labels when recording, guarding or rechecking an answer. A matching currency can appear in a field name, a selected string, a literal line template or a verified condition such as `--expect /plan/currency=USD`. For exchange rates, the quote currency can be a key like `/rates/BGN` and the base a condition like `--expect /base=EUR`. Old questions that fail this check become unavailable. Their saved history stays intact.
+The CLI checks explicit currency labels when recording, guarding or rechecking an answer. A matching currency can appear in a field name, a selected string, a literal line template, the name of a list entry as in `/rates/currency=USD/rate`, or a verified condition such as `--expect /plan/currency=USD`. For exchange rates, the quote currency can be a key like `/rates/BGN` and the base a condition like `--expect /base=EUR`. Old questions that fail this check become unavailable. Their saved history stays intact.
 
 This check recognizes common currency codes, US dollars and euros, plus uppercase ISO codes in pricing contexts. It cannot interpret every language, symbol or ambiguous abbreviation. Verify the scope yourself and keep unsupported units out of the question.
 
@@ -107,6 +123,7 @@ A bare question creates a pending entry. Ask an agent to follow [SKILL.md](SKILL
 | --- | --- |
 | `facts track "Question?" [--id NAME]` | Queue a question. Add `--source` and one selector to record a baseline or resolve a pending question. |
 | `facts guard ID --expect /path=VALUE` | Add verified conditions to a JSON rule. Repeat the option for multiple fields. |
+| `facts guard ID --pointer /offers/sku=pro/amount` | Name the list entry that a rule reads by position. |
 | `facts list [ID]` | Show stored answers and pending questions without contacting sources. |
 | `facts check [ID]` | Recheck sources and report each status. |
 | `facts diff [ID]` | Run a fresh check and show changes and problems. |
@@ -117,14 +134,14 @@ Omitting the ID selects all facts. A failed source blocks a batch. Check and upd
 
 ### Sources
 
-- **JSON.** Use `--pointer /plans/0/monthly`. Escape a slash as `~1` and a tilde as `~0`. Choose a single string, number or boolean. Strings and numbers compare separately. Duplicate keys, null, missing paths, lossy numbers and non-scalar answers fail. Prefer stable object keys over array positions.
+- **JSON.** Use `--pointer /plans/id=pro/monthly`. Escape a slash as `~1` and a tilde as `~0`. Choose a single string, number or boolean. Strings and numbers compare separately. Duplicate keys, null, missing paths, lossy numbers and non-scalar answers fail. Prefer object keys and named list entries over positions.
 - **Text.** Use `--line 'Free quota: {value} requests per minute'`. One trimmed line must match the literal template. The captured text must be nonempty. Choose enough surrounding text to pin down currency, period and plan. A missing or ambiguous match needs review.
 - **Local.** Use a relative path below the current folder. Hidden paths, symlinks and traversal are refused. Updating a local snapshot is your responsibility.
 - **Remote.** Use a direct public HTTPS URL serving UTF-8 JSON, plain text, Markdown or CSV. No redirects, custom ports, parameters, authentication, browser rendering or HTML extraction. Public IPv4 resolution is required. Each unique source is read once per check. The request timeout is 12 seconds. Files and responses are limited to 2 MiB. Answers must fit on one printable line up to 1,024 characters.
 
 ### Automation and trust
 
-Use `--json` for structured output. `check` and `diff` emit a results array, review ID or null, and exit code on stdout. Each result reports `unchanged`, `changed`, `pending` or `unavailable`. Fatal input and update errors go to stderr.
+Use `--json` for structured output. `check` and `diff` emit a results array, review ID or null, and exit code on stdout. Each result reports `unchanged`, `changed`, `pending` or `unavailable`. A changed result has `position` if its pointer reads a list position. `track` returns `position` as well, and `entryPointer` if it can name the entry. Fatal input and update errors go to stderr.
 
 For `update --json`, use the exit code and `outcome` to decide whether the write succeeded.
 

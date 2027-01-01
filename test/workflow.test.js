@@ -336,6 +336,161 @@ test('explicit conditions check exact scalar types, escaped paths and row identi
   }
 })
 
+const offers = (write, ...rows) =>
+  write(
+    'plans.json',
+    JSON.stringify({
+      offers: rows.map(([sku, amount, id]) => ({ sku, id, amount, currency: 'USD' })),
+    }),
+  )
+
+test('a named list entry is followed when the list changes', (t) => {
+  const { run, write } = workspace(t)
+  const track = (code, question, ...args) =>
+    run(code, 'track', question, '--source', 'plans.json', '--pointer', ...args)
+  offers(write, ['free', 0, 1], ['pro', 20, 2])
+  const fact = track(0, 'Pro price in USD?', '/offers/sku=pro/amount')
+  assert.deepEqual(fact.rule.expect, { '/offers/sku=pro/currency': 'USD' })
+  assert.equal(fact.position, undefined)
+  track(0, 'Offer 2?', '/offers/id=2/amount', '--expect', '/offers/id=2/sku=pro')
+  offers(write, ['pro', 20, 2], ['team', 45, 3], ['free', 0, 1])
+  run(0, 'check')
+  offers(write, ['team', 45, 3], ['pro', 25, 2])
+  const changed = run(1, 'check').results
+  assert.deepEqual(
+    changed.map((r) => [r.value, r.position]),
+    [
+      [25, undefined],
+      [25, undefined],
+    ],
+  )
+  offers(write, ['team', 45, 3], ['pro', 25, 4])
+  assert.match(run(2, 'check').results[1].error, /No list entry has id=2/)
+  offers(write, ['pro', 25, 2], ['pro', 30, 3])
+  assert.match(run(2, 'check').results[0].error, /Several list entries have sku=pro/)
+  track(2, 'Unknown?', '/offers/sku=basic/amount')
+  write('plans.json', '[{"name":"Pro / EU","price":20},{"name":null,"price":3}]')
+  track(0, 'Slash?', '/name=Pro ~1 EU/price')
+  track(2, 'Null?', '/name=null/price')
+  write('plans.json', '{"a=b":{"price":20,"unit":"GB"}}')
+  track(0, 'Plain key?', '/a=b/price', '--expect', '/a=b/unit=GB')
+})
+
+test('a rule by position can switch to a name and keeps its history', (t) => {
+  const { run, write, lock, cwd } = workspace(t)
+  const pointer = (name) => ['guard', 'pro', '--pointer', name]
+  offers(write, ['pro', 20], ['team', 45])
+  const track = ['track', 'Pro?', '--id', 'pro', '--source', 'plans.json']
+  const fact = run(0, ...track, '--pointer', '/offers/0/amount')
+  assert.equal(fact.position, '/offers/0')
+  assert.equal(fact.entryPointer, '/offers/sku=pro/amount')
+  assert.deepEqual(Object.keys(JSON.parse(lock()).facts[0]), ['id', 'question', 'rule', 'history'])
+  offers(write, ['team', 45], ['pro', 25])
+  assert.equal(run(1, 'check').results[0].position, '/offers/0')
+  const text = spawnSync(process.execPath, [cli, 'diff'], { cwd, encoding: 'utf8' }).stdout
+  assert.match(text, /\/offers\/0 may hold another entry now\n- 20\n\+ 45/)
+  const before = lock()
+  for (const bad of [
+    '/offers/1/amount',
+    '/offers/sku=pro/id',
+    '/offers/sku=pro',
+    '/sku=pro/0/amount',
+  ])
+    assert.match(
+      run(2, ...pointer(bad)).error,
+      /Only replace list positions in \/offers\/0\/amount/,
+    )
+  assert.match(run(2, ...pointer('/offers/sku=basic/amount')).error, /No list entry/)
+  assert.equal(lock(), before)
+  const named = run(0, ...pointer('/offers/sku=pro/amount'), '--expect', '/offers/sku=pro/sku=pro')
+  assert.deepEqual(named.rule.expect, {
+    '/offers/sku=pro/currency': 'USD',
+    '/offers/sku=pro/sku': 'pro',
+  })
+  assert.deepEqual(named.history, fact.history)
+  const { review, results } = run(1, 'diff')
+  assert.equal(results[0].position, undefined)
+  run(0, 'update', '--accept', review)
+  assert.deepEqual(
+    run(0, 'history').facts[0].history.map((x) => x.value),
+    [20, 25],
+  )
+})
+
+test('only names that identify an entry are offered', (t) => {
+  const { run, write } = workspace(t)
+  let count = 0
+  const offered = (entries, pointer = '/0/n') => {
+    write('list.json', JSON.stringify(entries))
+    const question = 'Question ' + ++count
+    const fact = run(0, 'track', question, '--source', 'list.json', '--pointer', pointer)
+    return [fact.position, fact.entryPointer]
+  }
+  const at = (path) => ['/0', path]
+  assert.deepEqual(
+    offered([
+      { ID: 7, name: 'x', n: 1 },
+      { ID: 8, name: 'x', n: 1 },
+    ]),
+    at('/ID=7/n'),
+  )
+  assert.deepEqual(
+    offered([
+      { id: 7, name: 'a/b', n: 1 },
+      { id: 7, name: 'c', n: 1 },
+    ]),
+    at('/name=a~1b/n'),
+  )
+  assert.deepEqual(
+    offered(
+      [
+        { id: 1, name: 'x' },
+        { id: 1, name: 'y' },
+      ],
+      '/0/name',
+    ),
+    at(undefined),
+  )
+  for (const name of [
+    '',
+    null,
+    { a: 1 },
+    'two\nlines',
+    'x'.repeat(600),
+    "a'b",
+    '$(id)',
+    'a`b',
+    'a;b',
+  ])
+    assert.deepEqual(
+      offered([
+        { name, n: 1 },
+        { name: 'other', n: 2 },
+      ]),
+      at(undefined),
+    )
+  assert.deepEqual(offered({ 0: { name: 'x', n: 1 } }), [undefined, undefined])
+  assert.deepEqual(
+    offered([
+      { cycle: '22', n: 1 },
+      { cycle: '24', n: 2 },
+    ]),
+    at('/cycle=22/n'),
+  )
+  assert.deepEqual(offered([{ cycle: '22', n: 1 }]), at(undefined))
+  assert.deepEqual(
+    offered([
+      { seats: 5, n: 1 },
+      { seats: 6, n: 2 },
+    ]),
+    at(undefined),
+  )
+  assert.deepEqual(offered([{ tiers: [{ name: 'a', n: 1 }], id: 'x' }], '/0/tiers/0/n'), [
+    '/0/tiers/0',
+    '/id=x/tiers/name=a/n',
+  ])
+})
+
 test('paths typed in Windows shells reach the same field and file', (t) => {
   const { run, write, lock, file } = workspace(t)
   write('plans.json', JSON.stringify({ pro: { amount: 25, currency: 'USD' } }))
@@ -455,6 +610,15 @@ test('currency evidence can come from camelCase fields and a priceCurrency condi
   }
   run(0, 'check')
   assert.match(track(2, 'Unpinned price in USD?', '/price').error, /Unverified currency USD/)
+})
+
+test('a list entry named by its currency is currency evidence', (t) => {
+  const { run, write } = workspace(t)
+  write('rates.json', '{"rates":[{"currency":"EUR","rate":1},{"currency":"USD","rate":1.02}]}')
+  const track = (code, question) =>
+    run(code, 'track', question, '--source', 'rates.json', '--pointer', '/rates/currency=USD/rate')
+  track(0, 'Exchange rate for USD?')
+  assert.match(track(2, 'Exchange rate for EUR?').error, /Unverified currency EUR/)
 })
 
 test('stale JSON and terminal reports identify the observed change without leaking a replacement ID', (t) => {
