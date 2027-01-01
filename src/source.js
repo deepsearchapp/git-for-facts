@@ -1,11 +1,15 @@
+import { isUtf8 } from 'node:buffer'
 import { lookup, Resolver } from 'node:dns/promises'
 import { Agent, request } from 'node:https'
 import { BlockList } from 'node:net'
 import { open, realpath } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { resolve, sep } from 'node:path'
+import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
+import { markdownText, pageText, tidy } from './page.js'
 
-const limit = 2 * 1024 * 1024
+// Web pages carry scripts and styles, which make them larger than the data they show.
+const limits = { data: 2, page: 8 }
 const special = new BlockList()
 for (const subnet of [
   '0.0.0.0/8',
@@ -96,7 +100,15 @@ function proxyAgent({ https_proxy, HTTPS_PROXY, no_proxy, NO_PROXY }) {
 }
 let agent
 
-async function remote(url) {
+// Few sites send compressed data although the request asks them not to.
+const unpack = {
+  identity: (bytes) => bytes,
+  gzip: gunzipSync,
+  br: brotliDecompressSync,
+  deflate: inflateSync,
+}
+
+async function remote(url, asText) {
   agent ??= proxyAgent(process.env)
   const signal = AbortSignal.timeout(12000)
   const { hostname } = url
@@ -131,10 +143,16 @@ async function remote(url) {
         agent,
         family: 4,
         signal,
+        maxHeaderSize: 65536,
         lookup: (_name, _opts, callback) => callback(dnsError, ip, 4),
         headers: {
-          'User-Agent': 'Git-for-Facts/1.1',
-          Accept: 'application/json, text/plain, text/markdown',
+          'User-Agent': 'Git-for-Facts/1.2',
+          // A request that names Markdown gets it from some sites, with other words than the page shows.
+          Accept: asText
+            ? 'text/html, text/plain;q=0.9, */*;q=0.8'
+            : 'application/json, text/plain, text/markdown',
+          // Some sites refuse a request without any of the headers in which browsers state such wishes.
+          'Accept-Encoding': 'identity',
         },
       },
       (response) => {
@@ -148,24 +166,42 @@ async function remote(url) {
         )
         if (response.statusCode === 403 && fromProxy) return abort(refused(403))
         if (response.statusCode !== 200)
-          return abort('HTTP ' + response.statusCode + ' (expected 200)')
-        if (
-          !/^(application\/(?:[\w.+-]+\+)?json|text\/(?:plain|markdown|csv))(?:;|$)/i.test(type)
-        ) {
-          return abort('Expected JSON or plain text. Use an API or raw document URL')
+          return abort('HTTP ' + response.statusCode + moved(response, url))
+        const expected = asText
+          ? /^(?:application\/xhtml\+xml|text\/(?:html|plain|markdown|csv))(?:;|$)/i
+          : /^(?:application\/(?:[\w.+-]+\+)?json|text\/(?:plain|markdown|csv))(?:;|$)/i
+        if (!expected.test(type)) {
+          const wanted = asText ? 'a web page or plain text' : 'JSON or plain text'
+          let hint = ''
+          if (asText && /json/i.test(type)) hint = '. Use --pointer for JSON'
+          if (!asText && /html/i.test(type))
+            hint = '. Use an API or raw document URL, or --text for a web page'
+          return abort('Expected ' + wanted + ', got ' + (type.split(';')[0] || 'no type') + hint)
         }
+        const packing = (response.headers['content-encoding'] || 'identity').trim().toLowerCase()
+        if (!Object.hasOwn(unpack, packing))
+          return abort("Can't unpack data compressed with " + packing)
+        const limit = (asText ? limits.page : limits.data) * 1024 * 1024
+        const tooLarge = 'Source exceeds ' + limit / 1024 / 1024 + ' MiB'
         let size = 0
         const chunks = []
         response.on('error', fail)
         response.on('aborted', () => fail(Error('Incomplete response')))
         response.on('data', (chunk) => {
           size += chunk.length
-          if (size > limit) return abort('Source exceeds 2 MiB')
+          if (size > limit) return abort(tooLarge)
           chunks.push(chunk)
         })
-        response.on('end', () =>
-          response.complete ? ok(Buffer.concat(chunks)) : fail(Error('Incomplete response')),
-        )
+        response.on('end', () => {
+          if (!response.complete) return fail(Error('Incomplete response'))
+          try {
+            ok({ bytes: unpack[packing](Buffer.concat(chunks), { maxOutputLength: limit }), type })
+          } catch (error) {
+            fail(
+              Error(error.code === 'ERR_BUFFER_TOO_LARGE' ? tooLarge : 'Damaged compressed data'),
+            )
+          }
+        })
       },
     )
     req.on('error', (error) => {
@@ -176,7 +212,14 @@ async function remote(url) {
   })
 }
 
-async function local(name) {
+// Redirects are never followed, because the new address can be another page. Its name helps to decide.
+function moved({ statusCode, headers: { location } }, url) {
+  if (statusCode < 300 || statusCode > 399 || !URL.canParse(location ?? '', url))
+    return ' (expected 200)'
+  return '. It points to ' + new URL(location, url).href.slice(0, 500)
+}
+
+async function local(name, asText) {
   const root = await realpath('.')
   const file = resolve(root, name)
   if (!file.startsWith(root + sep) || (await realpath(file)) !== file) {
@@ -185,18 +228,44 @@ async function local(name) {
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const stat = await handle.stat()
-    if (!stat.isFile() || stat.size > limit) throw Error('Expected a regular file up to 2 MiB')
-    return await handle.readFile()
+    const limit = asText ? limits.page : limits.data
+    if (!stat.isFile() || stat.size > limit * 1024 * 1024)
+      throw Error('Expected a regular file up to ' + limit + ' MiB')
+    return { bytes: await handle.readFile(), type: /\.x?html?$/i.test(name) ? 'text/html' : '' }
   } finally {
     await handle.close()
   }
 }
 
-export async function readSource(name, offline) {
+// The character set is named in the header or near the beginning of a web page.
+function decoder(bytes, type) {
+  const isPage = /html/i.test(type)
+  const tag = isPage && /<meta\s[^<>]*charset[^<>]*>/i.exec(bytes.toString('latin1', 0, 4096))?.[0]
+  const named = (text) => /charset\s*=\s*["']?([\w:-]+)/i.exec(text)?.[1]
+  const isUtf16 = bytes[0] === 0xff && bytes[1] === 0xfe
+  const usual = isPage && !isUtf8(bytes) ? 'windows-1252' : 'utf-8'
+  const name = isUtf16 ? 'utf-16le' : (named(type) ?? named(tag) ?? usual)
+  try {
+    return new TextDecoder(name, { fatal: !isPage })
+  } catch {
+    throw Error('Unknown character set ' + name)
+  }
+}
+
+// With asText, a web page becomes the text that a visitor sees.
+export async function readSource(name, offline, asText = false) {
   const source = sourceName(name)
   const web = source.startsWith('https://')
   if (web && offline) throw Error('Remote source disabled by --offline')
-  const bytes = web ? await remote(new URL(source)) : await local(source)
-  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : 'utf-8'
-  return new TextDecoder(encoding, { fatal: true }).decode(bytes)
+  const { bytes, type } = web ? await remote(new URL(source), asText) : await local(source, asText)
+  const data = decoder(bytes, asText ? type : '').decode(bytes)
+  if (!asText) return data
+  if (/html/i.test(type)) {
+    const text = pageText(data)
+    if (text) return text
+    throw Error('The page has no text without its scripts. Look for its Markdown version or an API')
+  }
+  return /markdown/i.test(type) || /\.(?:md|mdx|markdown)$/i.test(source)
+    ? markdownText(data)
+    : tidy(data)
 }

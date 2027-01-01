@@ -47,6 +47,24 @@ facts check --json
 
 You can also run `node /path/to/git-for-facts/src/cli.js` directly. For a persistent `facts` command, install the local checkout with `npm install --global .` from the project root.
 
+## Track a number on a web page
+
+Read the text of the page, copy the words around the number and put `{value}` in its place.
+
+```sh
+PAGE=https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+facts read "$PAGE" | grep 'requests per hour'
+facts track 'How many requests per hour does the GitHub API allow without a login?' \
+  --id github-limit --source "$PAGE" \
+  --text 'The primary rate limit for unauthenticated requests is {value} requests per hour'
+```
+
+This stores `60`. **Compare the value with the page in your browser.** The CLI reads a page as the site sends it and doesn't run its scripts. Some sites fill in their prices with scripts, and some show other prices in other countries.
+
+- Begin with words that name what you mean, such as the plan. They can come from several lines, as in `--text 'Pro For growing teams {value} per seat'`.
+- Line breaks, spaces, capital letters, the marks of Markdown and the form of quotes and dashes don't matter. A new design doesn't disturb a check as long as the words stay.
+- If the words lead to several values, the CLI lists them so that you can add more words. If they don't match, it shows what the page says at that place.
+
 ## Review a change yourself
 
 In a scratch directory, create a pricing document and then change one line.
@@ -106,7 +124,7 @@ For example, two daily exchange rates can be identical. To check the rate for a 
 
 A catalog might publish `input_cost_per_token` without specifying a currency. Ask “What input cost per token does this catalog list?” and keep the number in its original units. If the question requires USD, leave it pending until the source supplies evidence. Neither a provider name nor a bare dollar sign establishes USD.
 
-The CLI checks explicit currency labels when recording, guarding or rechecking an answer. A matching currency can appear in a field name, a selected string, a literal line template, the name of a list entry as in `/rates/currency=USD/rate`, or a verified condition such as `--expect /plan/currency=USD`. For exchange rates, the quote currency can be a key like `/rates/BGN` and the base a condition like `--expect /base=EUR`. Old questions that fail this check become unavailable. Their saved history stays intact.
+The CLI checks explicit currency labels when recording, guarding or rechecking an answer. A matching currency can appear in a field name, a selected string, a literal line template, the words of `--text`, the name of a list entry as in `/rates/currency=USD/rate`, or a verified condition such as `--expect /plan/currency=USD`. For exchange rates, the quote currency can be a key like `/rates/BGN` and the base a condition like `--expect /base=EUR`. Old questions that fail this check become unavailable. Their saved history stays intact.
 
 This check recognizes common currency codes, US dollars and euros, plus uppercase ISO codes in pricing contexts. It cannot interpret every language, symbol or ambiguous abbreviation. Verify the scope yourself and keep unsupported units out of the question.
 
@@ -126,6 +144,7 @@ A bare question creates a pending entry. Ask an agent to follow [SKILL.md](SKILL
 | `facts track "Question?" [--id NAME]` | Queue a question. Add `--source` and one selector to record a baseline or resolve a pending question. |
 | `facts guard ID --expect /path=VALUE` | Add verified conditions to a JSON rule. Repeat the option for multiple fields. |
 | `facts guard ID --pointer /offers/sku=pro/amount` | Name the list entry that a rule reads by position. |
+| `facts read PATH_OR_URL` | Show the text of a web page or document, in which `--text` looks. |
 | `facts list [ID]` | Show stored answers and pending questions without contacting sources. |
 | `facts check [ID]` | Recheck sources and report each status. |
 | `facts diff [ID]` | Run a fresh check and show changes and problems. |
@@ -138,8 +157,9 @@ Omitting the ID selects all facts. A failed source blocks a batch. Check and upd
 
 - **JSON.** Use `--pointer /plans/id=pro/monthly`. Escape a slash as `~1` and a tilde as `~0`. Choose a single string, number or boolean. Strings and numbers compare separately. Duplicate keys, null, missing paths, lossy numbers and non-scalar answers fail. Prefer object keys and named list entries over positions.
 - **Text.** Use `--line 'Free quota: {value} requests per minute'`. One trimmed line must match the literal template. The captured text must be nonempty. Choose enough surrounding text to pin down currency, period and plan. A missing or ambiguous match needs review.
+- **Web pages and documents.** Use `--text 'Pro plan {value} per month'` for a piece of a web page, a Markdown file or plain text. It needs words before `{value}`. Without words after it, the value ends with its line. It can have up to 200 characters. The CLI leaves out scripts, parts marked as hidden and the marks of Markdown. For a file, the name decides how it is read, such as `.html` or `.md`.
 - **Local.** Use a relative path below the current folder. Hidden paths, symlinks and traversal are refused. Updating a local snapshot is your responsibility.
-- **Remote.** Use a direct public HTTPS URL serving UTF-8 JSON, plain text, Markdown or CSV. No redirects, custom ports, parameters, authentication, browser rendering or HTML extraction. Public IPv4 resolution is required. Each unique source is read once per check. The request timeout is 12 seconds. Files and responses are limited to 2 MiB. Answers must fit on one printable line up to 1,024 characters.
+- **Remote.** Use a direct public HTTPS URL serving UTF-8 JSON, plain text, Markdown or CSV, or with `--text` a web page. No custom ports, parameters, authentication or scripts. Redirects are not followed, but the error names the new address. Public IPv4 resolution is required. Each unique source is read once per check. The request timeout is 12 seconds. Files and responses are limited to 2 MiB, or 8 MiB with `--text`. Answers must fit on one printable line up to 1,024 characters.
 - **Behind a proxy.** Requests go through the proxy in `HTTPS_PROXY` if there is one. A name that your computer can't look up is left to the proxy. If a cloud session limits network access, allow the hosts of your sources there first.
 
 ### Automation and trust

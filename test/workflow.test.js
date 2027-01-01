@@ -186,6 +186,56 @@ test('an older writer cannot clobber a newer revision', (t) => {
   assert.equal(JSON.parse(lock()).facts[0].question, 'First')
 })
 
+test('a number on a web page is followed by the words around it', (t) => {
+  const { run, write, lock } = workspace(t)
+  const page = (price) =>
+    write('page.html', '<h2>Pro</h2><p>For teams <b>' + price + '</b> per seat</p>')
+  page('$20')
+  assert.equal(run(0, 'read', 'page.html').text, 'Pro\nFor teams $20 per seat')
+  const text = 'Pro For teams {value} per seat'
+  const fact = run(0, 'track', 'Pro?', '--id', 'pro', '--source', 'page.html', '--text', text)
+  assert.deepEqual(fact.rule, { source: 'page.html', text })
+  assert.equal(fact.history[0].value, '$20')
+  write('page.html', '<table><tr><td>PRO<td>For teams<td>$20<td>per seat</table>')
+  assert.equal(run(0, 'check').results[0].status, 'unchanged')
+  page('$25')
+  const saved = lock()
+  const { review, results } = run(1, 'diff')
+  assert.deepEqual([results[0].previous.value, results[0].value], ['$20', '$25'])
+  assert.equal(lock(), saved)
+  run(0, 'update', '--accept', review)
+  // Windows PowerShell saves text as UTF-16.
+  write('page.html', Buffer.from('\ufeff<h2>Pro</h2><p>For teams $25 per seat', 'utf16le'))
+  assert.equal(run(0, 'check').results[0].status, 'unchanged')
+  write('page.html', '<h2>Pro</h2><p>Ask us')
+  const gone = run(2, 'check').results[0]
+  assert.equal(gone.status, 'unavailable')
+  assert.match(gone.error, /After "Pro" the source has "Ask us"/)
+})
+
+test('a piece of text needs one {value} with words before it', (t) => {
+  const { run, write, file } = workspace(t)
+  write('page.html', '<p>Pro $20 per seat')
+  const fail = (error, question, ...args) =>
+    assert.match(run(2, 'track', question, '--source', 'page.html', ...args).error, error)
+  for (const text of ['{value} per seat', '| {value}', 'Pro $20', 'Pro {value} per {value}'])
+    fail(/one \{value\} and the words before it/, 'Price?', '--text', text)
+  fail(/Choose one of/, 'Price?', '--text', 'Pro {value}', '--line', 'Pro {value}')
+  fail(/--expect requires --pointer/, 'Price?', '--text', 'Pro {value}', '--expect', '/a=b')
+  fail(/Unverified currency USD/, 'Price in USD?', '--text', 'Pro {value} per seat')
+  assert.equal(existsSync(file('facts.lock')), false)
+})
+
+test('a line keeps the marks of a document and a piece of text ignores them', (t) => {
+  const { run, write } = workspace(t)
+  const track = (id, ...rule) => run(0, 'track', id + '?', '--source', 'plans.md', ...rule)
+  write('plans.md', '| **Pro** | $20 | USD |\n')
+  const line = track('USD line', '--line', '| **Pro** | {value} | USD |')
+  const text = track('USD text', '--text', 'Pro {value} USD')
+  assert.deepEqual([line.history[0].value, text.history[0].value], ['$20', '$20'])
+  assert.equal(run(0, 'check').results.length, 2)
+})
+
 test('multi-fact review is all or nothing even after a source disappears', (t) => {
   const { file, plan, add, write, run, lock } = workspace(t)
   plan(4)

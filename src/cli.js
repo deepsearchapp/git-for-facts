@@ -3,20 +3,24 @@ import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { load, save } from './store.js'
 import { track, guard, check, update, select } from './facts.js'
+import { readSource } from './source.js'
 
 const help = `Git for Facts   /   Version the answers your agents depend on
 
   facts track "Question?" [--id NAME] [--source PATH_OR_URL SELECTOR]
   facts guard ID --expect /path=VALUE  Add conditions to a JSON rule
   facts guard ID --pointer /list/sku=pro/price  Name a list entry instead of its position
+  facts read PATH_OR_URL           Show the text in which --text looks
   facts list [ID]                  Show accepted answers and pending questions
   facts check [ID]                 Check sources without writing
   facts diff [ID]                  Compare accepted and live values
   facts update [ID] --accept CODE  Recheck and accept a reviewed change
   facts history [ID]               Show accepted revisions, oldest first
 
-Use --pointer /path/in/json or --line "Price: {value} USD". In a list, name the
-entry, like /plans/sku=pro/price. A position like /plans/0 can hold another later.
+Use --pointer /path/in/json, --line "Price: {value} USD" for a whole line, or
+--text "Pro plan {value} per month" for a piece of a web page or document, with
+some words before the value and after it. In a JSON list, name the entry, like
+/plans/sku=pro/price. A position like /plans/0 can hold another later.
 Repeat --expect /path=VALUE on track with --pointer to require JSON context.
 Use plain strings or JSON scalars. Price and amount pin sibling currency,
 period, basis and unit when present. A failed condition blocks acceptance.
@@ -40,6 +44,7 @@ function args() {
       source: { type: 'string' },
       pointer: { type: 'string' },
       line: { type: 'string' },
+      text: { type: 'string' },
       id: { type: 'string' },
       expect: { type: 'string', multiple: true },
       accept: { type: 'string' },
@@ -49,13 +54,13 @@ function args() {
   if (values.help || command === 'help' || !input.length) return { command: 'help', values }
   if (values.version) return { command: 'version', values }
   if (
-    !['track', 'guard', 'list', 'check', 'diff', 'update', 'history'].includes(command) ||
+    !['track', 'guard', 'read', 'list', 'check', 'diff', 'update', 'history'].includes(command) ||
     positionals.length > 2
   ) {
     throw Error('Unknown command or extra arguments. See facts --help')
   }
   const allowed = ['json', 'offline']
-  if (command === 'track') allowed.push('source', 'line', 'id')
+  if (command === 'track') allowed.push('source', 'line', 'text', 'id')
   if (command === 'track' || command === 'guard') allowed.push('pointer', 'expect')
   if (command === 'update') allowed.push('accept')
   const seen = new Set()
@@ -74,7 +79,7 @@ function evidence(rule) {
   const conditions = Object.entries(rule.expect ?? {}).map(
     ([path, value]) => path + '=' + quote(value),
   )
-  return [rule.source, rule.pointer ?? quote(rule.line), ...conditions].join('  ')
+  return [rule.source, rule.pointer ?? quote(rule.line ?? rule.text), ...conditions].join('  ')
 }
 
 function showFact(fact, history) {
@@ -93,6 +98,10 @@ async function main() {
   if (command === 'version') {
     const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
     return values.json ? json({ version }) : console.log(version)
+  }
+  if (command === 'read') {
+    const text = await readSource(target, values.offline, true)
+    return values.json ? json({ source: target, text }) : console.log(text)
   }
   const state = await load(command === 'track')
   const { lock } = state
