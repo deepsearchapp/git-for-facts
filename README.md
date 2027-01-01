@@ -65,6 +65,8 @@ This stores `60`. **Compare the value with the page in your browser.** The CLI r
 - Line breaks, spaces, capital letters, the marks of Markdown and the form of quotes and dashes don't matter. A new design doesn't disturb a check as long as the words stay.
 - If the words lead to several values, the CLI lists them so that you can add more words. If they don't match, it shows what the page says at that place.
 
+**If the page moves or words things differently**, the check fails and says what it found. Find the answer again. Then give the rule its new address with `facts guard github-limit --source URL`, or its new words with `facts guard github-limit --text 'New words {value}'`. The ID, the accepted value and the history stay. If the source has another value now, `guard` shows it, and it needs a review like any other change.
+
 ## Review a change yourself
 
 In a scratch directory, create a pricing document and then change one line.
@@ -144,6 +146,8 @@ A bare question creates a pending entry. Ask an agent to follow [SKILL.md](SKILL
 | `facts track "Question?" [--id NAME]` | Queue a question. Add `--source` and one selector to record a baseline or resolve a pending question. |
 | `facts guard ID --expect /path=VALUE` | Add verified conditions to a JSON rule. Repeat the option for multiple fields. |
 | `facts guard ID --pointer /offers/sku=pro/amount` | Name the list entry that a rule reads by position. |
+| `facts guard ID --source PATH_OR_URL` | Follow a source that moved. |
+| `facts guard ID --text 'New words {value}'` | Follow a page that was rewritten. `--line` works too. |
 | `facts read PATH_OR_URL` | Show the text of a web page or document, in which `--text` looks. |
 | `facts list [ID]` | Show stored answers and pending questions without contacting sources. |
 | `facts check [ID]` | Recheck sources and report each status. |
@@ -164,7 +168,7 @@ Omitting the ID selects all facts. A failed source blocks a batch. Check and upd
 
 ### Automation and trust
 
-Use `--json` for structured output. `check` and `diff` emit a results array, review ID or null, and exit code on stdout. Each result reports `unchanged`, `changed`, `pending` or `unavailable`. A changed result has `position` if its pointer reads a list position. `track` returns `position` as well, and `entryPointer` if it can name the entry. Fatal input and update errors go to stderr.
+Use `--json` for structured output. `check` and `diff` emit a results array, review ID or null, and exit code on stdout. Each result reports `unchanged`, `changed`, `pending` or `unavailable`. A changed result has `position` if its pointer reads a list position. `track` returns `position` as well, and `entryPointer` if it can name the entry. `guard` returns `changed` with the value in the source if that isn't the accepted one. Fatal input and update errors go to stderr.
 
 For `update --json`, use the exit code and `outcome` to decide whether the write succeeded.
 

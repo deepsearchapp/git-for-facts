@@ -213,6 +213,60 @@ test('a number on a web page is followed by the words around it', (t) => {
   assert.match(gone.error, /After "Pro" the source has "Ask us"/)
 })
 
+test('a fact follows a page that moved or was rewritten and keeps its history', (t) => {
+  const { run, write, lock, file, cwd } = workspace(t)
+  write('old.html', '<p>Pro costs $20 per seat')
+  const words = ['--text', 'Pro costs {value} per seat']
+  const fact = run(0, 'track', 'Pro?', '--id', 'pro', '--source', 'old.html', ...words)
+  rmSync(file('old.html'))
+  write('new.html', '<h1>Pro costs $20 per seat</h1>')
+  const moved = run(0, 'guard', 'pro', '--source', 'new.html')
+  assert.deepEqual(moved, { ...fact, rule: { ...fact.rule, source: 'new.html' } })
+  assert.equal(run(0, 'check').results[0].status, 'unchanged')
+  write('new.html', '<p>Pro plan: $25 for each seat')
+  const text = spawnSync(process.execPath, [cli, 'check'], { cwd, encoding: 'utf8' }).stdout
+  assert.match(text, /No matching text[^]*run facts guard ID with --source or --text/)
+  const before = lock()
+  assert.match(run(2, 'guard', 'pro', '--text', 'Pro for {value}').error, /No matching text/)
+  assert.equal(lock(), before)
+  const rewritten = run(0, 'guard', 'pro', '--text', 'Pro plan: {value} for each\n  seat')
+  assert.equal(rewritten.rule.text, 'Pro plan: {value} for each seat')
+  assert.equal(rewritten.changed, '$25')
+  assert.deepEqual(rewritten.history, fact.history)
+  assert.equal(JSON.parse(lock()).facts[0].changed, undefined)
+  run(0, 'update', '--accept', run(1, 'diff').review)
+  assert.deepEqual(
+    run(0, 'history').facts[0].history.map((x) => x.value),
+    ['$20', '$25'],
+  )
+})
+
+test('a moved source keeps its conditions, and a fact keeps its kind', (t) => {
+  const { run, write, lock } = workspace(t)
+  const plan = (name, currency) => write(name, JSON.stringify({ pro: { price: 20, currency } }))
+  plan('a.json', 'USD')
+  write('a.txt', 'Free limit: 3 GB')
+  const track = (id, source, ...rule) =>
+    run(0, 'track', id, '--id', id, '--source', source, ...rule)
+  track('price', 'a.json', '--pointer', '/pro/price')
+  track('limit', 'a.txt', '--line', 'Free limit: {value} GB')
+  run(0, 'track', 'Later?', '--id', 'later')
+  const before = lock()
+  const fail = (error, ...args) => assert.match(run(2, 'guard', ...args).error, error)
+  plan('b.json', 'EUR')
+  fail(/currency.*USD.*EUR/, 'price', '--source', 'b.json')
+  fail(/--text needs a fact read from text/, 'price', '--text', 'price {value}')
+  fail(/--pointer needs a fact read from JSON/, 'limit', '--pointer', '/limit')
+  fail(/pending/, 'later', '--source', 'a.txt')
+  fail(/--source PATH_OR_URL/, 'price')
+  assert.equal(lock(), before)
+  plan('b.json', 'USD')
+  assert.equal(run(0, 'guard', 'price', '--source', 'b.json').rule.source, 'b.json')
+  const text = run(0, 'guard', 'limit', '--text', 'limit: {value} GB')
+  assert.deepEqual(text.rule, { source: 'a.txt', text: 'limit: {value} GB' })
+  run(0, 'check', 'limit')
+})
+
 test('a piece of text needs one {value} with words before it', (t) => {
   const { run, write, file } = workspace(t)
   write('page.html', '<p>Pro $20 per seat')
