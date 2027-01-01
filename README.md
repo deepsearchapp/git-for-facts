@@ -27,6 +27,8 @@ npm run demo
 
 The demo tracks a local price, changes it, reviews the diff, accepts it and prints both revisions. It works in a temporary directory and removes that directory when done.
 
+To give it to your agent as a skill, run `npx skills add deepsearchapp/git-for-facts` in your project.
+
 ## Track a live answer
 
 From the checkout, define a shortcut for the current shell. Run commands in the directory where you want to keep `facts.lock`.
