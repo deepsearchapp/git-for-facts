@@ -1,5 +1,5 @@
-import { lookup } from 'node:dns/promises'
-import { request } from 'node:https'
+import { lookup, Resolver } from 'node:dns/promises'
+import { Agent, request } from 'node:https'
 import { BlockList } from 'node:net'
 import { open, realpath } from 'node:fs/promises'
 import { constants } from 'node:fs'
@@ -81,22 +81,57 @@ export async function publicAddress(hostname, resolveHost = lookup) {
   return records[0].address
 }
 
+// Cloud agents and many companies reach the internet only through a proxy.
+// As in curl, its address doesn't need http:// in front.
+function proxyAgent({ https_proxy, HTTPS_PROXY, no_proxy, NO_PROXY }) {
+  const proxy = (https_proxy || HTTPS_PROXY || '').replace(/^(?!\w+:\/\/)(?=.)/, 'http://')
+  if (!/^https?:/i.test(proxy) || !URL.canParse(proxy)) return false
+  if (!process.allowedNodeEnvironmentFlags.has('--use-env-proxy')) {
+    console.error(
+      `Node.js ${process.version} can't use HTTPS_PROXY. If requests fail, update Node.js.`,
+    )
+    return false
+  }
+  return new Agent({ proxyEnv: { https_proxy: proxy, no_proxy: no_proxy || NO_PROXY } })
+}
+let agent
+
 async function remote(url) {
+  agent ??= proxyAgent(process.env)
   const signal = AbortSignal.timeout(12000)
-  const ip = await Promise.race([
-    publicAddress(url.hostname),
-    new Promise((_, reject) =>
-      signal.addEventListener('abort', () => reject(Error('DNS timeout')), { once: true }),
-    ),
-  ])
+  const { hostname } = url
+  let ip, dnsError
+  if (agent) {
+    // A network with a proxy may have no DNS. Then the proxy looks the name up and decides about it.
+    const addresses = await new Resolver({ timeout: 1000, tries: 1 })
+      .resolve4(hostname)
+      .catch((error) => void (dnsError = error))
+    const records = addresses?.map((address) => ({ address, family: 4 }))
+    if (records) ip = await publicAddress(hostname, () => records)
+  } else {
+    ip = await Promise.race([
+      publicAddress(hostname),
+      new Promise((_, reject) =>
+        signal.addEventListener('abort', () => reject(Error('DNS timeout')), { once: true }),
+      ),
+    ])
+  }
   return new Promise((ok, fail) => {
+    // A proxy can refuse to connect, or answer in place of a site that it blocks.
+    const refused = (status) => {
+      const reason =
+        status === 403 ? 'a proxy blocked the request' : 'the proxy answered HTTP ' + status
+      return 'Could not reach ' + hostname + ': ' + reason
+    }
+    // Node.js says nothing about a timeout while the proxy is still connecting.
+    signal.addEventListener('abort', () => fail(signal.reason), { once: true })
     const req = request(
       url,
       {
-        agent: false,
+        agent,
         family: 4,
         signal,
-        lookup: (_name, _opts, callback) => callback(null, ip, 4),
+        lookup: (_name, _opts, callback) => callback(dnsError, ip, 4),
         headers: {
           'User-Agent': 'Git-for-Facts/1.1',
           Accept: 'application/json, text/plain, text/markdown',
@@ -108,6 +143,10 @@ async function remote(url) {
           fail(Error(reason))
           response.destroy()
         }
+        const fromProxy = ['x-deny-reason', 'x-proxy-error'].some(
+          (name) => name in response.headers,
+        )
+        if (response.statusCode === 403 && fromProxy) return abort(refused(403))
         if (response.statusCode !== 200)
           return abort('HTTP ' + response.statusCode + ' (expected 200)')
         if (
@@ -129,7 +168,10 @@ async function remote(url) {
         )
       },
     )
-    req.on('error', fail)
+    req.on('error', (error) => {
+      const status = /^Failed to establish tunnel .* HTTP\/[\d.]+ (\d+)/.exec(error.message)?.[1]
+      fail(status ? Error(refused(Number(status))) : error)
+    })
     req.end()
   })
 }
