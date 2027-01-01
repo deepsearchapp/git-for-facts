@@ -85,6 +85,13 @@ function readTag(html, at) {
   return { attrs, end: end < 0 ? html.length : end + 1 }
 }
 
+// A table row is one line, unless a cell has several. Some sites put each cell's text in a paragraph.
+const edgeOfRow = '\x1e'
+function row(_all, text) {
+  const cells = text.split('\t').map((cell) => cell.trim())
+  return '\n' + (cells.some((cell) => cell.includes('\n')) ? text : cells.join('\t')) + '\n'
+}
+
 export function pageText(html) {
   const pieces = []
   let hidden
@@ -138,9 +145,10 @@ export function pageText(html) {
       hidden = { tag, depth: 1, from: pieces.length }
     }
     if (tag === 'td' || tag === 'th') pieces.push('\t')
+    else if (tag === 'tr' || tag === 'table') pieces.push(edgeOfRow)
     else if (!inline.has(tag)) pieces.push('\n')
   }
-  return tidy(pieces.join(''))
+  return tidy(pieces.join('').replace(/\x1e([^\x1e]*)/g, row))
 }
 
 // The address in [text](address "title") can contain pairs of parentheses.

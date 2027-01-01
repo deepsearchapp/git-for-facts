@@ -97,6 +97,34 @@ function difference(value, other) {
   const to = Math.min(value.length, value.length - end + 60)
   return quote((from ? '…' : '') + value.slice(from, to) + (to < value.length ? '…' : ''))
 }
+
+// The lines that only one of two answers has, and up to three others around them.
+function comparison(old, now) {
+  const [a, b] = [old, now].map((value) => [value].flat())
+  // common[i][j] counts the lines that a has from i on and b from j on in the same order.
+  const common = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1))
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      common[i][j] =
+        a[i] === b[j] ? common[i + 1][j + 1] + 1 : Math.max(common[i + 1][j], common[i][j + 1])
+  const rows = []
+  for (let i = 0, j = 0; i < a.length || j < b.length;) {
+    const [from, start] = [i, j]
+    while (i < a.length && common[i + 1][j] === common[i][j]) i++
+    while (j < b.length && common[i][j + 1] === common[i][j]) j++
+    const [gone, added] = [a.slice(from, i), b.slice(start, j)]
+    const single = gone.length === 1 && added.length === 1
+    for (const line of gone) rows.push('- ' + (single ? difference(line, added[0]) : quote(line)))
+    for (const line of added) rows.push('+ ' + (single ? difference(line, gone[0]) : quote(line)))
+    if (i < a.length) rows.push('  ' + quote(a[i++]))
+    j++
+  }
+  const near = rows.map((_, i) =>
+    rows.slice(Math.max(0, i - 3), i + 4).some((row) => !row.startsWith(' ')),
+  )
+  return rows.flatMap((row, i) => (near[i] ? row : near[i - 1] !== false ? '  …' : []))
+}
+
 const heading = (item) => '[' + item.id + '] ' + item.question
 function evidence(rule) {
   const conditions = Object.entries(rule.expect ?? {}).map(
@@ -110,7 +138,8 @@ function showFact(fact, history) {
   if (!fact.rule) return console.log('  pending · repeat track with --source and a selector')
   console.log('  ' + evidence(fact.rule))
   for (const entry of history ? fact.history : fact.history.slice(-1)) {
-    console.log('  ' + entry.at + '  ' + quote(entry.value))
+    const lines = Array.isArray(entry.value) && entry.value.map((line) => '\n    ' + quote(line))
+    console.log('  ' + entry.at + (lines ? lines.join('') : '  ' + quote(entry.value)))
   }
 }
 
@@ -137,7 +166,8 @@ async function main() {
     if (fact.status === 'unchanged') console.log('  The source still has this value.')
     if (fact.status === 'changed')
       console.log(
-        `  The source has ${quote(fact.value)} now. Review it with ${tool} diff ${fact.id}`,
+        `  The source has ${Array.isArray(fact.value) ? 'other lines' : quote(fact.value)} now. ` +
+          `Review it with ${tool} diff ${fact.id}`,
       )
     if (!fact.position) return
     const { position, rule } = fact
@@ -182,8 +212,7 @@ async function main() {
     if (r.error) console.log('  ' + printable(r.error))
     if (r.status === 'changed') {
       if (r.position && !writing) console.log('  ' + r.position + ' may hold another entry now')
-      console.log('- ' + difference(r.previous.value, r.value))
-      console.log('+ ' + difference(r.value, r.previous.value))
+      for (const row of comparison(r.previous.value, r.value)) console.log(row)
     }
   }
   if (!writing && result.review) {
