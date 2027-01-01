@@ -8,13 +8,15 @@ const help = `Git for Facts   /   Version the answers your agents depend on
 
   facts track "Question?" [--id NAME] [--source PATH_OR_URL SELECTOR]
   facts guard ID --expect /path=VALUE  Add conditions to a JSON rule
+  facts guard ID --pointer /list/sku=pro/price  Name a list entry instead of its position
   facts list [ID]                  Show accepted answers and pending questions
   facts check [ID]                 Check sources without writing
   facts diff [ID]                  Compare accepted and live values
   facts update [ID] --accept CODE  Recheck and accept a reviewed change
   facts history [ID]               Show accepted revisions, oldest first
 
-Use --pointer /path/in/json or --line "Price: {value} USD".
+Use --pointer /path/in/json or --line "Price: {value} USD". In a list, name the
+entry, like /plans/sku=pro/price. A position like /plans/0 can hold another later.
 Repeat --expect /path=VALUE on track with --pointer to require JSON context.
 Use plain strings or JSON scalars. Price and amount pin sibling currency,
 period, basis and unit when present. A failed condition blocks acceptance.
@@ -53,8 +55,8 @@ function args() {
     throw Error('Unknown command or extra arguments. See facts --help')
   }
   const allowed = ['json', 'offline']
-  if (command === 'track') allowed.push('source', 'pointer', 'line', 'id')
-  if (command === 'track' || command === 'guard') allowed.push('expect')
+  if (command === 'track') allowed.push('source', 'line', 'id')
+  if (command === 'track' || command === 'guard') allowed.push('pointer', 'expect')
   if (command === 'update') allowed.push('accept')
   const seen = new Set()
   for (const token of tokens.filter((t) => t.kind === 'option')) {
@@ -98,7 +100,17 @@ async function main() {
     const action = command === 'track' ? track : guard
     const fact = await action(lock, target, values)
     await save(state)
-    return values.json ? json(fact) : showFact(fact, false)
+    if (values.json) return json(fact)
+    showFact(fact, false)
+    if (!fact.position) return
+    const { position, rule } = fact
+    const list = position.slice(0, position.lastIndexOf('/'))
+    const named = fact.entryPointer ?? list + '/FIELD=VALUE' + rule.pointer.slice(position.length)
+    console.log('  ' + position + ' can hold another entry later. To stay with this one, run:')
+    console.log(
+      `  facts guard ${fact.id} --pointer '${named}'` + (values.offline ? ' --offline' : ''),
+    )
+    return
   }
   if (command === 'history' || command === 'list') {
     const facts = select(lock, target)
@@ -132,6 +144,7 @@ async function main() {
     if (r.rule && r.status !== 'unchanged') console.log('  ' + evidence(r.rule))
     if (r.error) console.log('  ' + printable(r.error))
     if (r.status === 'changed') {
+      if (r.position && !writing) console.log('  ' + r.position + ' may hold another entry now')
       console.log('- ' + quote(r.previous.value))
       console.log('+ ' + quote(r.value))
     }

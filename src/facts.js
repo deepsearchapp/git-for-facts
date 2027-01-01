@@ -103,16 +103,24 @@ export function parseDocument(data) {
   return parsed
 }
 
-function conditions(args, existing = {}) {
+function conditions(args, pointer, existing = {}) {
   if (!args) return undefined
   const expect = { ...existing }
+  const tracked = pointer.split('/')
   for (const arg of args) {
-    const split = arg.indexOf('=')
-    if (split < 1) throw Error('Use --expect /path=VALUE')
-    const path = typedPointer(arg.slice(0, split))
+    const typed = typedPointer(arg)
+    // Parts shared with the pointer can name a list entry, like sku=pro in /offers/sku=pro/unit=GB
+    const parts = typed.split('/')
+    const shared = parts.slice(
+      0,
+      parts.findIndex((part, i) => part !== tracked[i]),
+    )
+    const split = typed.indexOf('=', shared.join('/').length)
+    if (split < 2) throw Error('Use --expect /path=VALUE')
+    const path = typed.slice(0, split)
     validatePointer(path)
     if (Object.hasOwn(expect, path)) throw Error('Already guarded or duplicate condition: ' + path)
-    const raw = arg.slice(split + 1)
+    const raw = typed.slice(split + 1)
     const literal = /^(?:true|false|null)$|^["[{]|^-?\d/.test(raw)
     try {
       expect[path] = scalar(literal ? parseDocument(raw) : raw)
@@ -129,19 +137,73 @@ function conditions(args, existing = {}) {
   return expect
 }
 
-function resolvePointer(item, pointer) {
-  for (const part of pointer.slice(1).split('/')) {
-    const key = part.replaceAll('~1', '/').replaceAll('~0', '~')
-    if (
-      (!record(item) && !Array.isArray(item)) ||
-      !Object.hasOwn(item, key) ||
-      (Array.isArray(item) && !/^(0|[1-9]\d*)$/.test(key))
-    ) {
-      throw Error('JSON pointer no longer resolves: ' + pointer)
-    }
-    item = item[key]
+const segments = (pointer) =>
+  pointer
+    .slice(1)
+    .split('/')
+    .map((part) => part.replaceAll('~1', '/').replaceAll('~0', '~'))
+const join = (parts) =>
+  parts.map((part) => '/' + part.replaceAll('~', '~0').replaceAll('/', '~1')).join('')
+const has = (item, key) =>
+  (record(item) || (Array.isArray(item) && /^(0|[1-9]\d*)$/.test(key))) && Object.hasOwn(item, key)
+
+// In a list, sku=pro stands for the one entry whose sku is pro.
+const named = (part) => /^([^=]+)=(.*)$/.exec(part)?.slice(1)
+function nameOf(entry, field) {
+  const value = has(entry, field) ? entry[field] : null
+  if (value !== null && typeof value !== 'object' && !Number.isNaN(value)) return String(value)
+}
+
+function step(item, part, pointer) {
+  const [field, name] = (Array.isArray(item) && named(part)) || []
+  if (!field) {
+    if (!has(item, part)) throw Error('JSON pointer no longer resolves: ' + pointer)
+    return item[part]
   }
-  return item
+  const found = item.filter((entry) => nameOf(entry, field) === name)
+  if (found.length === 1) return found[0]
+  throw Error((found.length ? 'Several list entries have ' : 'No list entry has ') + part)
+}
+
+const resolvePointer = (doc, pointer) =>
+  segments(pointer).reduce((item, part) => step(item, part, pointer), doc)
+
+// Another entry can move to a list position. Find the last position on the path and a pointer
+// that names the entries instead. People paste it into a shell, so only offer plain names.
+const naming = 'id _id uuid guid sku slug key code symbol identifier name title url uri'.split(' ')
+const plain = /^[\p{L}\p{M}\p{N} _.:,+/#?=%@()!*–—-]+$/u
+function position(doc, pointer) {
+  const parts = segments(pointer)
+  const path = []
+  let list = doc
+  let found
+  for (const [i, part] of parts.entries()) {
+    const item = step(list, part, pointer)
+    path.push(part)
+    if (Array.isArray(list) && record(item) && !named(part)) {
+      const others = list.filter((entry) => entry !== item)
+      const keys = Object.keys(item)
+      // Entries without such a field often start with their name, like {"cycle":"22","eol":…}.
+      const field = naming
+        .map((word) => keys.find((key) => key.toLowerCase() === word))
+        .concat(others.length && typeof item[keys[0]] === 'string' ? keys[0] : [])
+        .find((key) => {
+          const name = nameOf(item, key)
+          return (
+            key !== parts[i + 1] &&
+            name?.trim() &&
+            name.length <= 200 &&
+            plain.test(name) &&
+            others.every((entry) => nameOf(entry, key) !== name)
+          )
+        })
+      if (field) path[i] = field + '=' + item[field]
+      found = { position: join(parts.slice(0, i + 1)) }
+    }
+    list = item
+  }
+  const entryPointer = join(path)
+  return found && entryPointer !== pointer ? { ...found, entryPointer } : found
 }
 
 function pinnedValue(doc, path) {
@@ -228,7 +290,13 @@ function verifyCurrency(question, rule, value) {
   if (typeof value === 'string') {
     for (const code of currencies(value)) evidence.add(code)
   }
-  for (const [path, unit] of Object.entries(expect)) {
+  // A list entry named by its currency has that currency.
+  const parts = pointer ? segments(pointer) : []
+  const entries = parts.flatMap((part, i) => {
+    const [key, name] = named(part) ?? []
+    return key ? [[join([...parts.slice(0, i + 1), key]), name]] : []
+  })
+  for (const [path, unit] of [...Object.entries(expect), ...entries]) {
     if (typeof unit !== 'string') continue
     // A currency on a different product is not evidence for this answer.
     if (!pointer.startsWith(path.slice(0, path.lastIndexOf('/') + 1))) continue
@@ -334,26 +402,56 @@ export async function track(lock, question, options) {
   if (options.expect && !options.pointer) throw Error('--expect requires --pointer')
   if (options.source !== undefined || options.line !== undefined || options.pointer !== undefined) {
     const pointer = options.pointer && typedPointer(options.pointer)
-    const selector = rule(options.source, pointer, options.line, conditions(options.expect))
+    const selector = rule(
+      options.source,
+      pointer,
+      options.line,
+      conditions(options.expect, pointer),
+    )
     const data = await readSource(selector.source, options.offline)
-    const value = selector.pointer
-      ? readJSON(parseDocument(data), selector, true)
-      : extract(data, selector)
+    const doc = selector.pointer && parseDocument(data)
+    const value = doc === undefined ? extract(data, selector) : readJSON(doc, selector, true)
     verifyCurrency(f.question, selector, value)
     f.rule = selector
     f.history.push({ at: new Date().toISOString(), value })
+    return doc === undefined ? f : { ...f, ...position(doc, pointer) }
   } else if (existing) {
     throw Error('Question pending. Repeat track with --source and a selector')
   }
   return f
 }
 
+// Replace list positions in a rule by names. Conditions on the same entry move along.
+function rename({ pointer, expect }, next) {
+  const [from, to] = [pointer, next].map((path) => path.split('/'))
+  if (
+    from.length !== to.length ||
+    from.some((part, i) => part !== to[i] && !(/^\d+$/.test(part) && named(to[i])))
+  )
+    throw Error('Only replace list positions in ' + pointer + ' by names like sku=pro')
+  const move = ([path, value]) => {
+    const parts = path.split('/')
+    const end = parts.findIndex((part, i) => part !== from[i])
+    return [[...to.slice(0, end), ...parts.slice(end)].join('/'), value]
+  }
+  return { pointer: next, expect: expect && Object.fromEntries(Object.entries(expect).map(move)) }
+}
+
 export async function guard(lock, id, options) {
-  if (!id || !options.expect?.length) throw Error('Use facts guard ID --expect /path=VALUE')
+  if (!id || !(options.expect?.length || options.pointer))
+    throw Error('Use facts guard ID --expect /path=VALUE or --pointer /list/name=VALUE/field')
   const fact = select(lock, id)[0]
   if (!fact.rule?.pointer) throw Error('Only JSON pointer rules can be guarded')
-  const { source, pointer, expect } = fact.rule
-  const next = rule(source, pointer, undefined, conditions(options.expect, expect))
+  const { source } = fact.rule
+  const { pointer, expect } = options.pointer
+    ? rename(fact.rule, typedPointer(options.pointer))
+    : fact.rule
+  const next = rule(
+    source,
+    pointer,
+    undefined,
+    options.expect ? conditions(options.expect, pointer, expect) : expect,
+  )
   const value = extract(await readSource(source, options.offline), next)
   verifyCurrency(fact.question, next, value)
   fact.rule = next
@@ -373,10 +471,18 @@ export async function check(lock, id, offline, read = readSource) {
     const previous = history.at(-1)
     try {
       if (!cache.has(rule.source)) cache.set(rule.source, read(rule.source, offline))
-      const value = extract(await cache.get(rule.source), rule)
+      const data = await cache.get(rule.source)
+      const value = extract(data, rule)
       verifyCurrency(question, rule, value)
-      const status = value === previous.value ? 'unchanged' : 'changed'
-      results.push({ ...item, status, previous, value })
+      const changed = value !== previous.value
+      const place = changed && rule.pointer && position(parseDocument(data), rule.pointer)
+      results.push({
+        ...item,
+        status: changed ? 'changed' : 'unchanged',
+        previous,
+        value,
+        ...(place && { position: place.position }),
+      })
     } catch (error) {
       results.push({ ...item, status: 'unavailable', previous, error: error.message })
     }
