@@ -22,9 +22,9 @@ function typedPointer(path) {
   return path.startsWith('/') ? path : '/' + path
 }
 
-function rule(source, pointer, line, expect) {
-  if ((pointer === undefined) === (line === undefined))
-    throw Error('Choose one of --pointer or --line')
+function rule({ source, pointer, line, text, expect }) {
+  if ([pointer, line, text].filter((selector) => selector !== undefined).length !== 1)
+    throw Error('Choose one of --pointer, --line or --text')
   source = sourceName(source)
   if (pointer !== undefined) {
     validatePointer(pointer)
@@ -38,6 +38,12 @@ function rule(source, pointer, line, expect) {
     return { source, pointer, expect }
   }
   if (expect !== undefined) throw Error('--expect requires --pointer')
+  if (text !== undefined) {
+    const parts = clean(text, 'Text').split(slot)
+    if (parts.length !== 2 || !/[\p{L}\p{N}]/u.test(parts[0]))
+      throw Error('Use a piece of the text with one {value} and the words before it')
+    return { source, text }
+  }
   if (
     clean(line, 'Line template').split(slot).length !== 2 ||
     line.trim() === slot ||
@@ -245,8 +251,77 @@ function readJSON(doc, selector, baseline = false) {
   return value
 }
 
+// People copy words from a browser, from Markdown or from another tool. So line breaks, spaces,
+// capital letters, the marks of Markdown, the ¶ that some pages put after a heading and the form
+// of quotation marks and dashes don't matter.
+const marks = '\\s|*`¶'
+const gap = '[' + marks + ']*'
+const alike = ["'‘’‚‛ʼ′", '"“”„‟″', '-‐‑‒–—−', 'iıİI']
+const literal = (text) =>
+  [...text.replace(new RegExp('[' + marks + ']+', 'g'), '')]
+    .map((character) => {
+      const group = alike.find((characters) => characters.includes(character))
+      return group
+        ? '[' + group.replace('-', '\\-') + ']'
+        : character.replace(/[\\^$.*+?()[\]{}|/]/, '\\$&')
+    })
+    .join(gap)
+
+// Not in the middle of a word, so that Pro is not the beginning of Product.
+const edge = '(?<![\\p{L}\\p{N}](?=[\\p{L}\\p{N}]))'
+
+function valuesIn(data, template, edge) {
+  const [before, after] = template.split(slot)
+  const start = new RegExp(edge + literal(before) + (/\s$/.test(before) ? edge : ''), 'giu')
+  // A bullet or a dash in front of the value is not a minus sign.
+  const value = '(?:[-–—•·]\\s+)?([^' + marks + '](?:[^\\n]{0,198}?[^' + marks + '])??)'
+  const end = literal(after)
+  const rest = new RegExp(gap + value + gap + (end ? end + edge : '(?=\\n|$)'), 'iuy')
+  const places = [...data.matchAll(start)].map(({ 0: found, index }) => {
+    rest.lastIndex = index + found.length
+    const value = rest.exec(data)?.[1]
+    return { index, value, end: rest.lastIndex }
+  })
+  // If the words before the value come again before it, the later ones belong to it.
+  const nearest = places.filter((place, i) => !(places[i + 1]?.index < place.end))
+  return new Set(nearest.flatMap(({ value }) => value ?? []))
+}
+
+function findText(data, template) {
+  let values = valuesIn(data, template, edge)
+  // Some pages have no space between two words.
+  if (!values.size) values = valuesIn(data, template, '')
+  if (values.size === 1) return [...values][0]
+  if (values.size) {
+    const some = [...values].slice(0, 3).map((value) => JSON.stringify(value))
+    throw Error(
+      'The text has several values: ' +
+        some.join(', ') +
+        '. Add more of the words before the value',
+    )
+  }
+  // Say how far the template fits, and what the source has there instead.
+  const words = template.split(slot)[0].trim().split(/\s+/)
+  while (words.length) {
+    const found = new RegExp(edge + literal(words.join(' ')) + edge, 'iu').exec(data)
+    if (found) {
+      const next = data.slice(found.index + found[0].length, found.index + found[0].length + 200)
+      throw Error(
+        'No matching text. After "' +
+          words.join(' ') +
+          '" the source has "' +
+          next.trim().replace(/\s+/g, ' ').slice(0, 100) +
+          '"',
+      )
+    }
+    words.pop()
+  }
+  throw Error('No matching text')
+}
+
 export function extract(data, selector) {
   if (selector.pointer !== undefined) return readJSON(parseDocument(data), selector)
+  if (selector.text !== undefined) return scalar(findText(data, selector.text))
   const [before, after] = selector.line.split(slot)
   let match
   for (const raw of data.split(/\r\n?|\n/)) {
@@ -280,13 +355,13 @@ function currencies(text) {
 }
 
 function verifyCurrency(question, rule, value) {
-  const { pointer, line, expect = {} } = rule
+  const { pointer, line, text, expect = {} } = rule
   const claims = currencies(question)
   if (!claims.size) return
   const field = pointer?.split('/').at(-1)
   // Field names such as priceUsd or USDPrice join the code to other words.
   const words = field?.replace(/([a-z])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, '$& ')
-  const evidence = currencies(line ?? words)
+  const evidence = currencies(line ?? text ?? words)
   if (typeof value === 'string') {
     for (const code of currencies(value)) evidence.add(code)
   }
@@ -357,9 +432,10 @@ export function validate(lock) {
     if (
       (!fields(f.rule, 'pointer source') &&
         !fields(f.rule, 'expect pointer source') &&
-        !fields(f.rule, 'line source')) ||
+        !fields(f.rule, 'line source') &&
+        !fields(f.rule, 'source text')) ||
       !f.history.length ||
-      rule(f.rule.source, f.rule.pointer, f.rule.line, f.rule.expect).source !== f.rule.source
+      rule(f.rule).source !== f.rule.source
     ) {
       throw Error('Invalid rule or history for ' + f.id)
     }
@@ -371,7 +447,7 @@ export function validate(lock) {
       )
         throw Error('Invalid revision for ' + f.id)
       scalar(entry.value)
-      if (f.rule.line && typeof entry.value !== 'string')
+      if (!f.rule.pointer && typeof entry.value !== 'string')
         throw Error('Text answers must be strings')
     }
   }
@@ -400,15 +476,13 @@ export async function track(lock, question, options) {
   if (!existing) lock.facts.push(f)
   validate(lock)
   if (options.expect && !options.pointer) throw Error('--expect requires --pointer')
-  if (options.source !== undefined || options.line !== undefined || options.pointer !== undefined) {
+  const { source, line } = options
+  const text = options.text?.trim().replace(/\s+/g, ' ')
+  if ([source, line, text, options.pointer].some((option) => option !== undefined)) {
     const pointer = options.pointer && typedPointer(options.pointer)
-    const selector = rule(
-      options.source,
-      pointer,
-      options.line,
-      conditions(options.expect, pointer),
-    )
-    const data = await readSource(selector.source, options.offline)
+    const expect = conditions(options.expect, pointer)
+    const selector = rule({ source, pointer, line, text, expect })
+    const data = await readSource(selector.source, options.offline, text !== undefined)
     const doc = selector.pointer && parseDocument(data)
     const value = doc === undefined ? extract(data, selector) : readJSON(doc, selector, true)
     verifyCurrency(f.question, selector, value)
@@ -446,12 +520,11 @@ export async function guard(lock, id, options) {
   const { pointer, expect } = options.pointer
     ? rename(fact.rule, typedPointer(options.pointer))
     : fact.rule
-  const next = rule(
+  const next = rule({
     source,
     pointer,
-    undefined,
-    options.expect ? conditions(options.expect, pointer, expect) : expect,
-  )
+    expect: options.expect ? conditions(options.expect, pointer, expect) : expect,
+  })
   const value = extract(await readSource(source, options.offline), next)
   verifyCurrency(fact.question, next, value)
   fact.rule = next
@@ -470,8 +543,10 @@ export async function check(lock, id, offline, read = readSource) {
     }
     const previous = history.at(-1)
     try {
-      if (!cache.has(rule.source)) cache.set(rule.source, read(rule.source, offline))
-      const data = await cache.get(rule.source)
+      const asText = rule.text !== undefined
+      const key = rule.source + (asText ? ' as text' : '')
+      if (!cache.has(key)) cache.set(key, read(rule.source, offline, asText))
+      const data = await cache.get(key)
       const value = extract(data, rule)
       verifyCurrency(question, rule, value)
       const changed = value !== previous.value
