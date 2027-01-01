@@ -164,10 +164,13 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  const message = printable(error.message)
-  if (process.argv.slice(2).includes('--json'))
-    console.error(JSON.stringify({ code: 2, error: message }))
-  else console.error('facts: ' + message)
-  process.exitCode = 2
-})
+main()
+  .catch((error) => {
+    const message = printable(error.message)
+    if (process.argv.slice(2).includes('--json'))
+      console.error(JSON.stringify({ code: 2, error: message }))
+    else console.error('facts: ' + message)
+    process.exitCode = 2
+  })
+  // A proxy can keep the connection of a request that timed out for minutes, and Node.js would wait for that.
+  .finally(() => process.stdout.write('', () => process.exit()))

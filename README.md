@@ -138,6 +138,7 @@ Omitting the ID selects all facts. A failed source blocks a batch. Check and upd
 - **Text.** Use `--line 'Free quota: {value} requests per minute'`. One trimmed line must match the literal template. The captured text must be nonempty. Choose enough surrounding text to pin down currency, period and plan. A missing or ambiguous match needs review.
 - **Local.** Use a relative path below the current folder. Hidden paths, symlinks and traversal are refused. Updating a local snapshot is your responsibility.
 - **Remote.** Use a direct public HTTPS URL serving UTF-8 JSON, plain text, Markdown or CSV. No redirects, custom ports, parameters, authentication, browser rendering or HTML extraction. Public IPv4 resolution is required. Each unique source is read once per check. The request timeout is 12 seconds. Files and responses are limited to 2 MiB. Answers must fit on one printable line up to 1,024 characters.
+- **Behind a proxy.** Requests go through the proxy in `HTTPS_PROXY` if there is one. A name that your computer can't look up is left to the proxy. If a cloud session limits network access, allow the hosts of your sources there first.
 
 ### Automation and trust
 
