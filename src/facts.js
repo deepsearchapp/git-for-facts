@@ -63,6 +63,9 @@ function rule({ source, pointer, line, text, expect }) {
   return { source, line }
 }
 
+// A list of lines stays the same if only its line breaks or spaces differ.
+const flat = (value) => (Array.isArray(value) ? value.join(' ').replace(/\s+/g, ' ') : value)
+
 function scalar(value) {
   if (typeof value === 'string') return clean(value, 'Answer', limit)
   if (
@@ -285,18 +288,18 @@ function valuesIn(data, template, edge) {
   // A bullet or a dash in front of the value is not a minus sign.
   const value = '(?:[-–—•·]\\s+)?([^' + marks + '](?:[^\\n]{0,198}?[^' + marks + '])??)'
   const end = literal(after)
-  const rest = new RegExp(gap + value + gap + (end ? end + edge : '(?=\\n|$)'), 'iuy')
+  const rest = new RegExp(gap + value + gap + (end ? end + edge : '(?=\\n|$)'), 'diuy')
   const places = [...data.matchAll(start)].map(({ 0: found, index }) => {
     rest.lastIndex = index + found.length
-    const value = rest.exec(data)?.[1]
-    return { index, value, end: rest.lastIndex }
+    const [from, to] = rest.exec(data)?.indices[1] ?? []
+    return { index, from, to }
   })
   // If the words before the value come again before it, the later ones belong to it.
-  const nearest = places.filter((place, i) => !(places[i + 1]?.index < place.end))
-  return new Set(nearest.flatMap(({ value }) => value ?? []))
+  const nearest = places.filter((place, i) => !(places[i + 1]?.index < place.to))
+  return nearest.flatMap(({ from, to }) => (to ? data.slice(from, to) : []))
 }
 
-// All that stands between two pieces of text, on one line.
+// The lines between two pieces of text.
 function linesIn(data, [before, after], edge) {
   const places = (words) => [...data.matchAll(new RegExp(edge + literal(words) + edge, 'giu'))]
   const ends = places(after)
@@ -308,8 +311,16 @@ function linesIn(data, [before, after], edge) {
   })
   const nearest = pieces.filter((piece, i) => !(pieces[i + 1]?.index < piece.end))
   const border = new RegExp('^[' + marks + ']+|[' + marks + ']+$', 'g')
-  const tidy = (text) => text.replace(border, '').replace(/[\s¶]+/g, ' ')
-  return new Set(nearest.flatMap(({ from, end }) => tidy(data.slice(from, end ?? from)) || []))
+  const tidy = (line) => line.replace(/\s*¶\s*/g, ' ').replace(border, '')
+  return nearest
+    .map(({ from, end }) =>
+      data
+        .slice(from, end ?? from)
+        .split('\n')
+        .map(tidy)
+        .filter(Boolean),
+    )
+    .filter((lines) => lines.length)
 }
 
 // After a rewrite, some of the words still stand near each other. Show the place that has the most of
@@ -346,29 +357,31 @@ function findText(data, text) {
   const all = template.includes(several)
   const parts = template.split(all ? several : slot)
   const find = (edge) => (all ? linesIn(data, parts, edge) : valuesIn(data, template, edge))
-  let values = find(edge)
+  let found = find(edge)
   // Some pages have no space between two words.
-  if (!values.size) values = find('')
-  const [value] = values
+  if (!found.length) found = find('')
+  const values = new Map(found.map((value) => [flat(value), value]))
+  const [value] = values.values()
+  const shown = (value) => JSON.stringify([value].flat().join(' / ').slice(0, 200))
   if (values.size > 1) {
-    const some = [...values].slice(0, 3).map((value) => JSON.stringify(value.slice(0, 200)))
+    const some = [...values.values()].slice(0, 3).map(shown)
     throw Error(
       'The text has several values: ' +
         some.join(', ') +
         '. Add more of the words before the value',
     )
   }
-  if (all && value?.length > limit)
+  if (all && flat(value)?.length > limit)
     throw Error(
-      `There are ${value.length} characters between these words. Choose a part with up to ${limit}`,
+      `There are ${flat(value).length} characters between these words. Choose a part with up to ${limit}`,
     )
   if (values.size) return value
-  const between = !all && parts[1].trim() && [...linesIn(data, parts, edge)][0]
-  if (between && between.length <= limit)
+  const between = !all && parts[1].trim() && linesIn(data, parts, edge)[0]
+  if (between && flat(between).length <= 300)
     throw Error(
-      `No matching text. Between these words the source has "${between.slice(0, 300)}", which is more ` +
-        'than one value. Add more of the words around the one you mean, or take all with {lines} ' +
-        'instead of {value}',
+      `No matching text. Between these words the source has ${shown(between)}, but {value} is up to ` +
+        '200 characters on one line. Add more of the words around the one you mean, or take all ' +
+        'with {lines} instead of {value}',
     )
   // Say how far the template fits, and what the source has there instead.
   const before = parts[0].trim().split(/\s+/)
@@ -385,9 +398,15 @@ function findText(data, text) {
   throw Error('No matching text' + (place ? `. The closest place has "${place}"` : ''))
 }
 
+function answer(value) {
+  if (!Array.isArray(value)) return scalar(value)
+  for (const line of [...value, flat(value)]) clean(line, 'Answer', limit)
+  return value
+}
+
 export function extract(data, selector) {
   if (selector.pointer !== undefined) return readJSON(parseDocument(data), selector)
-  if (selector.text !== undefined) return scalar(findText(data, selector.text))
+  if (selector.text !== undefined) return answer(findText(data, selector.text))
   const [before, after] = selector.line.split(slot)
   let match
   for (const raw of data.split(/\r\n?|\n/)) {
@@ -430,8 +449,8 @@ function verifyCurrency(question, rule, value) {
   const words = field?.replace(/([a-z])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, '$& ')
   const apart = (text) => text.replace(/(?<![A-Z])[A-Z]{3}(?![A-Z])/g, ' $& ')
   const evidence = currencies(apart(line ?? text ?? words))
-  if (typeof value === 'string') {
-    for (const code of currencies(apart(value))) evidence.add(code)
+  if (typeof flat(value) === 'string') {
+    for (const code of currencies(apart(flat(value)))) evidence.add(code)
   }
   // A list entry named by its currency has that currency.
   const parts = pointer ? segments(pointer) : []
@@ -517,8 +536,8 @@ export function validate(lock) {
         new Date(entry.at).toISOString() !== entry.at
       )
         throw Error('Invalid revision for ' + f.id)
-      scalar(entry.value)
-      if (!f.rule.pointer && typeof entry.value !== 'string')
+      if (f.rule.pointer) scalar(entry.value)
+      else if (typeof flat(answer(entry.value)) !== 'string')
         throw Error('Text answers must be strings')
     }
   }
@@ -613,7 +632,8 @@ export async function guard(lock, id, options) {
   verifyCurrency(question, next, value)
   fact.rule = next
   // Another value is only shown here. Accepting it takes a review.
-  return { ...fact, status: value === history.at(-1).value ? 'unchanged' : 'changed', value }
+  const changed = flat(value) !== flat(history.at(-1).value)
+  return { ...fact, status: changed ? 'changed' : 'unchanged', value }
 }
 
 export async function check(lock, id, offline, read = readSource) {
@@ -634,7 +654,7 @@ export async function check(lock, id, offline, read = readSource) {
       const data = await cache.get(key)
       const value = extract(data, rule)
       verifyCurrency(question, rule, value)
-      const changed = value !== previous.value
+      const changed = flat(value) !== flat(previous.value)
       const place = changed && rule.pointer && position(parseDocument(data), rule.pointer)
       results.push({
         ...item,

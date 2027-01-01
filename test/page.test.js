@@ -26,6 +26,21 @@ test('a web page becomes the text that a visitor sees', () => {
   )
 })
 
+test('a table row is one line, also if each cell holds a paragraph', () => {
+  const html = `<table><tr><th><p>Version</p><th><p>Status</p></tr>
+    <tr><td><p>3.15</p></td>
+      <td><div>bugfix</div></td></tr>
+    <tr><td>3.14<td>security<ul><li>until 2030</ul></table><p>Older versions</p>`
+  const lines = [
+    'Version  Status',
+    '3.15  bugfix',
+    '3.14  security',
+    'until 2030',
+    'Older versions',
+  ]
+  assert.equal(pageText(html), lines.join('\n'))
+})
+
 test('Markdown loses its marks', () => {
   const text = [
     ...[
@@ -71,6 +86,9 @@ test('a value belongs to the nearest words and has to be the only one', () => {
   assert.equal(pick(similar, 'Pro {value} a month'), '$20')
   assert.equal(pick(similar, 'for {value} GB'), '3')
   assert.equal(pick('PlansPro$20a monthTeam', 'Pro {value} a month'), '$20')
+  // The words after the value can hold the ones before it.
+  const repeated = 'The platform fee is fixed.\nPlatform fee\n$20 a month as Pro platform fee'
+  assert.equal(pick(repeated, 'Platform fee {value} as Pro platform fee'), '$20 a month')
   // A value ends with its line, so it can't swallow the next plan.
   assert.throws(() => pick('Pro\nask us\nTeam\n$45 per month', 'Pro {value} per month'), /No match/)
 })
@@ -92,16 +110,20 @@ test('a rewritten place is shown although only some of its words are left', () =
   fail('Storage {value} in 1-MB steps', { message: 'No matching text' })
 })
 
-test('{lines} takes a whole list, however it is laid out', () => {
+test('{lines} takes a whole list, line by line', () => {
   const list =
-    'Requirements¶\nNode.js 22 or 24\nmacOS 14,  Windows 11\nWhat is next\nRequirements vary'
-  assert.equal(
-    pick(list, 'Requirements {lines} What is next'),
-    'Node.js 22 or 24 macOS 14, Windows 11',
+    'Requirements¶\nNode.js 22 or 24\nmacOS 14, Windows 11\nWhat is next\nRequirements vary'
+  assert.deepEqual(pick(list, 'Requirements {lines} What is next'), [
+    'Node.js 22 or 24',
+    'macOS 14, Windows 11',
+  ])
+  assert.deepEqual(pick(list.replaceAll('\n', ' '), 'Node.js {lines} macOS'), ['22 or 24'])
+  assert.throws(
+    () => pick(list, 'Requirements {value} What is next'),
+    /"Node.js 22 or 24 \/ macOS 14, Windows 11".* take all with \{lines\}/,
   )
-  assert.equal(pick(list.replaceAll('\n', ' '), 'Node.js {lines} macOS'), '22 or 24')
-  assert.throws(() => pick(list, 'Requirements {value} What is next'), /take all with \{lines\}/)
   assert.throws(() => pick('A 1 Z A 2 Z', 'A {lines} Z'), /several values: "1", "2"/)
+  assert.deepEqual(pick('A 1\n2 Z A 1  2 Z', 'A {lines} Z'), ['1  2'])
   assert.throws(() => pick(`A ${'b '.repeat(600)}Z`, 'A {lines} Z'), /1199 characters/)
 })
 

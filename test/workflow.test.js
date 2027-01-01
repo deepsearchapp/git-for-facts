@@ -330,25 +330,84 @@ test('a line that starts with the dash of a Markdown list is no option', (t) => 
   assert.equal(track('--text', '- Node.js: {value} or').history[0].value, '22')
 })
 
-test('a change in a long list shows the part that changed', (t) => {
-  const { run, write, cwd } = workspace(t)
-  const entry = (i) => `Plan ${i} costs $${i}0 a month`
-  const list = Array.from({ length: 20 }, (_, i) => entry(i))
+test('a change in a list shows which lines are new, gone or different', (t) => {
+  const { run, write, lock, cwd } = workspace(t)
+  const entry = (i) => `Plan ${i} costs ${i}0 USD a month`
+  const list = Array.from({ length: 12 }, (_, i) => entry(i))
   const page = (lines) => write('page.txt', ['Plans', ...lines, 'Questions?'].join('\n'))
+  const show = (...args) =>
+    spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' }).stdout
+  const rows = () => show('diff').split('\n').slice(2, -3)
+  const kept = (...numbers) => numbers.map((i) => '  ' + JSON.stringify(entry(i)))
   page(list)
-  run(0, 'track', 'Plans?', '--source', 'page.txt', '--text', 'Plans {lines} Questions')
-  page(list.with(9, 'Plan 9 costs $95 a month'))
-  const { stdout } = spawnSync(process.execPath, [cli, 'diff'], { cwd, encoding: 'utf8' })
-  assert.match(stdout, /\n- "…[^"]{30,}Plan 9 costs \$90 a month[^"]{20,}…"\n/)
-  assert.match(stdout, /\n\+ "…[^"]{30,}Plan 9 costs \$95 a month[^"]{20,}…"\n/)
-  assert.doesNotMatch(stdout, /Plan 1 /)
-  page(list.slice(1))
-  const shorter = spawnSync(process.execPath, [cli, 'diff'], { cwd, encoding: 'utf8' }).stdout
-  assert.match(
-    shorter,
-    /\n- "Plan 0 costs \$00 a month Plan 1 costs [^"]+…"\n\+ "Plan 1 costs [^"]+…"\n/,
+  run(
+    0,
+    'track',
+    'What do the plans cost in USD?',
+    '--source',
+    'page.txt',
+    '--text',
+    'Plans {lines} Questions',
   )
-  assert.equal(run(1, 'diff').results[0].value, list.slice(1).join(' '))
+  assert.deepEqual(JSON.parse(lock()).facts[0].history[0].value, list)
+  assert.ok(show('list').includes('\n    "Plan 0 costs 00 USD a month"\n    "Plan 1 '))
+  page(list.with(5, 'Plan 5 costs 55 USD a month'))
+  assert.deepEqual(rows(), [
+    ...['  …', ...kept(2, 3, 4)],
+    ...['- "Plan 5 costs 50 USD a month"', '+ "Plan 5 costs 55 USD a month"'],
+    ...[...kept(6, 7, 8), '  …'],
+  ])
+  const changed = [...list.slice(1), 'Plan X is free', 'Plan Y is free']
+  page(changed)
+  assert.deepEqual(rows(), [
+    ...['- "Plan 0 costs 00 USD a month"', ...kept(1, 2, 3), '  …', ...kept(9, 10, 11)],
+    ...['+ "Plan X is free"', '+ "Plan Y is free"'],
+  ])
+  const { results, review } = run(1, 'check')
+  assert.deepEqual(results[0].value, changed)
+  run(0, 'update', '--accept', review)
+  // Other line breaks and spaces are no change.
+  page([changed.join('  ')])
+  run(0, 'check')
+})
+
+test('a change in a long paragraph shows the part that changed', (t) => {
+  const { run, write, cwd } = workspace(t)
+  const words = (price) =>
+    `Plans\n${'many words '.repeat(20)}for $${price} a month${' and more words'.repeat(20)}\nEnd`
+  write('page.txt', words(90))
+  run(0, 'track', 'Plans?', '--source', 'page.txt', '--text', 'Plans {lines} End')
+  write('page.txt', words(95))
+  const { stdout } = spawnSync(process.execPath, [cli, 'diff'], { cwd, encoding: 'utf8' })
+  assert.match(stdout, /\n- "…[^"]{30,70}for \$90 a month[^"]{20,70}…"\n/)
+  assert.match(stdout, /\n\+ "…[^"]{30,70}for \$95 a month[^"]{20,70}…"\n/)
+})
+
+test('a value can become a list and keeps its history', (t) => {
+  const { run, write, lock, file } = workspace(t)
+  write('page.txt', 'Runs on Ubuntu 24.04\nQuestions?')
+  const track = ['track', 'Systems in EUR?', '--id', 'systems', '--source', 'page.txt']
+  assert.match(run(2, ...track, '--text', 'Runs on {lines} Questions').error, /currency EUR/)
+  track[1] = 'Systems?'
+  run(0, ...track, '--text', 'Runs on {value}')
+  const guard = (code) => run(code, 'guard', 'systems', '--text', 'Runs on {lines} Questions')
+  assert.equal(guard(0).status, 'unchanged')
+  write('page.txt', 'Runs on Ubuntu 24.04\nUbuntu 26.04\nQuestions?')
+  const { review } = run(1, 'check')
+  run(0, 'update', '--accept', review)
+  const { history } = run(0, 'history').facts[0]
+  const answers = ['Ubuntu 24.04', ['Ubuntu 24.04', 'Ubuntu 26.04']]
+  assert.deepEqual(
+    history.map(({ value }) => value),
+    answers,
+  )
+  const good = lock()
+  for (const value of [[], [1], [['Ubuntu 24.04']], ['a\nb'], ['a'.repeat(600), 'b'.repeat(600)]]) {
+    const state = JSON.parse(good)
+    state.facts[0].history[1].value = value
+    writeFileSync(file('facts.lock'), JSON.stringify(state))
+    run(2, 'list')
+  }
 })
 
 test('a long text that became a number is shown in full', (t) => {
