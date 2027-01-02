@@ -1,6 +1,6 @@
 {
   "name": "@deepsearchapp/git-for-facts",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Version the answers your agents rely on. Review source-backed changes in facts.lock.",
   "type": "module",
   "license": "MIT",
