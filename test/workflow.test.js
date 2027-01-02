@@ -188,16 +188,27 @@ test('an older writer cannot clobber a newer revision', (t) => {
 })
 
 test('a number on a web page is followed by the words around it', (t) => {
-  const { run, write, lock } = workspace(t)
+  const { run, write, lock, cwd } = workspace(t)
   const page = (price) =>
     write('page.html', '<h2>Pro</h2><p>For teams <b>' + price + '</b> per seat</p>')
   page('$20')
   assert.equal(run(0, 'read', 'page.html').text, 'Pro\nFor teams $20 per seat')
   const places = ['Pro\nFor teams $20 per seat']
   assert.deepEqual(run(0, 'read', 'page.html', '--find', 'seat', '--find', 'month'), {
-    ...{ source: 'page.html', find: ['seat', 'month'], places },
+    ...{ source: 'page.html', find: ['seat', 'month'], places, missing: ['month'] },
   })
   assert.match(run(2, 'read', 'page.html', '--find', 'month').error, /No text with "month"/)
+  const search = (...words) => {
+    const find = words.flatMap((word) => ['--find', word])
+    return spawnSync(process.execPath, [cli, 'read', 'page.html', ...find], {
+      cwd,
+      encoding: 'utf8',
+    })
+  }
+  const { status, stdout, stderr } = search('month', 'seat', '2')
+  assert.deepEqual([status, stdout], [0, 'Pro\nFor teams $20 per seat\n'])
+  assert.equal(stderr, 'No text with "month" or "2"\n')
+  assert.equal(search('seat', 'FOR teams').stderr, '')
   assert.match(run(2, 'list', '--find', 'seat').error, /Unexpected option --find/)
   const text = 'Pro For teams {value} per seat'
   const fact = run(0, 'track', 'Pro?', '--id', 'pro', '--source', 'page.html', '--text', text)

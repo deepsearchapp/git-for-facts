@@ -398,14 +398,20 @@ function findText(data, text) {
   throw Error('No matching text' + (place ? `. The closest place has "${place}"` : ''))
 }
 
-// The places that have some words, each with up to three lines before and after them. A number
-// is not a part of a longer one.
+// A number is not a part of a longer one.
+function toFind(text) {
+  const pattern = literal(clean(text, 'Words to find'))
+  if (!pattern) throw Error('Use --find with some words of the text')
+  return (/^\d/.test(text) ? '(?<!\\d)' : '') + pattern + (/\d$/.test(text) ? '(?!\\d)' : '')
+}
+export const missing = (data, wanted) =>
+  wanted.filter((text) => !new RegExp(toFind(text), 'iu').test(data))
+export const noText = (wanted) =>
+  'No text with ' + wanted.map((text) => JSON.stringify(text)).join(' or ')
+
+// The places that have some words, each with up to three lines before and after them.
 export function search(data, wanted) {
-  const words = wanted.map((text) => {
-    const pattern = literal(clean(text, 'Words to find'))
-    if (!pattern) throw Error('Use --find with some words of the text')
-    return (/^\d/.test(text) ? '(?<!\\d)' : '') + pattern + (/\d$/.test(text) ? '(?!\\d)' : '')
-  })
+  const words = wanted.map(toFind)
   const lines = data.split('\n')
   const shown = new Set()
   let line = 0
@@ -422,10 +428,7 @@ export function search(data, wanted) {
   }
   if (places.length) return places.map((place) => place.join('\n'))
   const place = closest(data, [wanted.join(' ')])
-  throw Error(
-    `No text with ${wanted.map((text) => JSON.stringify(text)).join(' or ')}` +
-      (place ? `. The closest place has "${place}"` : ''),
-  )
+  throw Error(noText(wanted) + (place ? `. The closest place has "${place}"` : ''))
 }
 
 function answer(value) {

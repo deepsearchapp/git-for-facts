@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { facts as tool } from './command.js'
 import { load, save } from './store.js'
-import { track, guard, check, update, select, search } from './facts.js'
+import { track, guard, check, update, select, search, missing, noText } from './facts.js'
 import { readSource } from './source.js'
 
 const help = `Git for Facts   /   Version the answers your agents depend on
@@ -158,9 +158,14 @@ async function main() {
   if (command === 'read') {
     const text = await readSource(target, values.offline, true)
     const { find } = values
-    const places = find && search(text, find)
-    if (values.json) return json({ source: target, ...(find ? { find, places } : { text }) })
-    return console.log(find ? places.join('\n…\n') : text)
+    if (!find) return values.json ? json({ source: target, text }) : console.log(text)
+    const places = search(text, find)
+    const gone = missing(text, find)
+    if (values.json)
+      return json({ source: target, find, places, missing: gone.length ? gone : undefined })
+    console.log(places.join('\n…\n'))
+    if (gone.length) console.error(noText(gone))
+    return
   }
   const state = await load(command === 'track')
   const { lock } = state
