@@ -193,6 +193,12 @@ test('a number on a web page is followed by the words around it', (t) => {
     write('page.html', '<h2>Pro</h2><p>For teams <b>' + price + '</b> per seat</p>')
   page('$20')
   assert.equal(run(0, 'read', 'page.html').text, 'Pro\nFor teams $20 per seat')
+  const places = ['Pro\nFor teams $20 per seat']
+  assert.deepEqual(run(0, 'read', 'page.html', '--find', 'seat', '--find', 'month'), {
+    ...{ source: 'page.html', find: ['seat', 'month'], places },
+  })
+  assert.match(run(2, 'read', 'page.html', '--find', 'month').error, /No text with "month"/)
+  assert.match(run(2, 'list', '--find', 'seat').error, /Unexpected option --find/)
   const text = 'Pro For teams {value} per seat'
   const fact = run(0, 'track', 'Pro?', '--id', 'pro', '--source', 'page.html', '--text', text)
   assert.deepEqual(fact.rule, { source: 'page.html', text })

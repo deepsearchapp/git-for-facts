@@ -398,6 +398,36 @@ function findText(data, text) {
   throw Error('No matching text' + (place ? `. The closest place has "${place}"` : ''))
 }
 
+// The places that have some words, each with up to three lines before and after them. A number
+// is not a part of a longer one.
+export function search(data, wanted) {
+  const words = wanted.map((text) => {
+    const pattern = literal(clean(text, 'Words to find'))
+    if (!pattern) throw Error('Use --find with some words of the text')
+    return (/^\d/.test(text) ? '(?<!\\d)' : '') + pattern + (/\d$/.test(text) ? '(?!\\d)' : '')
+  })
+  const lines = data.split('\n')
+  const shown = new Set()
+  let line = 0
+  let next = lines[0].length + 1
+  for (const { 0: found, index } of data.matchAll(new RegExp(words.join('|'), 'giu'))) {
+    while (next <= index) next += lines[++line].length + 1
+    const last = line + found.split('\n').length + 2
+    for (let near = Math.max(0, line - 3); near <= last; near++) shown.add(near)
+  }
+  const places = []
+  for (const [i, text] of lines.entries()) {
+    if (shown.has(i) && shown.has(i - 1)) places.at(-1).push(text)
+    else if (shown.has(i)) places.push([text])
+  }
+  if (places.length) return places.map((place) => place.join('\n'))
+  const place = closest(data, [wanted.join(' ')])
+  throw Error(
+    `No text with ${wanted.map((text) => JSON.stringify(text)).join(' or ')}` +
+      (place ? `. The closest place has "${place}"` : ''),
+  )
+}
+
 function answer(value) {
   if (!Array.isArray(value)) return scalar(value)
   for (const line of [...value, flat(value)]) clean(line, 'Answer', limit)

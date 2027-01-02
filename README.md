@@ -49,11 +49,11 @@ You can also run `node /path/to/git-for-facts/src/cli.js` directly. For a persis
 
 ## Track a number on a web page
 
-Read the text of the page, copy the words around the number and put `{value}` in its place.
+Find the number in the text of the page, copy the words around it and put `{value}` in its place.
 
 ```sh
 PAGE=https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
-facts read "$PAGE" | grep 'requests per hour'
+facts read "$PAGE" --find 'unauthenticated'
 facts track 'How many requests per hour does the GitHub API allow without a login?' \
   --id github-limit --source "$PAGE" \
   --text 'The primary rate limit for unauthenticated requests is {value} requests per hour'
@@ -177,7 +177,7 @@ A bare question creates a pending entry. Ask an agent to follow [SKILL.md](SKILL
 | `facts guard ID --pointer /offers/sku=pro/amount` | Name the list entry that a rule reads by position. |
 | `facts guard ID --source PATH_OR_URL` | Follow a source that moved. |
 | `facts guard ID --text 'New words {value}'` | Follow a page that was rewritten. `--line` works too. |
-| `facts read PATH_OR_URL` | Show the text of a web page or document, in which `--text` looks. |
+| `facts read PATH_OR_URL` | Show the text of a web page or document, in which `--text` looks. Add `--find 'per month'` to see only the places with these words and the lines around them. Repeat `--find` to look for others too. |
 | `facts list [ID]` | Show stored answers and pending questions without contacting sources. |
 | `facts check [ID]` | Recheck sources and report each status. |
 | `facts diff [ID]` | Run a fresh check and show changes and problems. |
@@ -197,7 +197,7 @@ Omitting the ID selects all facts. A failed source blocks a batch. Check and upd
 
 ### Automation and trust
 
-Use `--json` for structured output. `check` and `diff` emit a results array, review ID or null, and exit code on stdout. Each result reports `unchanged`, `changed`, `pending` or `unavailable`. With `{lines}`, a value is a list of lines. A changed result has `position` if its pointer reads a list position. `track` returns `position` as well, and `entryPointer` if it can name the entry. `guard` returns the `value` in the source, with the `status` `changed` if it isn't the accepted one. Fatal input and update errors go to stderr.
+Use `--json` for structured output. `check` and `diff` emit a results array, review ID or null, and exit code on stdout. Each result reports `unchanged`, `changed`, `pending` or `unavailable`. With `{lines}`, a value is a list of lines. `read` returns the `text`, or with `--find` a list of `places`. A changed result has `position` if its pointer reads a list position. `track` returns `position` as well, and `entryPointer` if it can name the entry. `guard` returns the `value` in the source, with the `status` `changed` if it isn't the accepted one. Fatal input and update errors go to stderr.
 
 For `update --json`, use the exit code and `outcome` to decide whether the write succeeded.
 

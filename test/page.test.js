@@ -6,7 +6,7 @@ import http from 'node:http'
 import https from 'node:https'
 import { syncBuiltinESMExports } from 'node:module'
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib'
-import { extract } from '../src/facts.js'
+import { extract, search } from '../src/facts.js'
 import { markdownText, pageText } from '../src/page.js'
 import { readSource } from '../src/source.js'
 
@@ -125,6 +125,44 @@ test('{lines} takes a whole list, line by line', () => {
   assert.throws(() => pick('A 1 Z A 2 Z', 'A {lines} Z'), /several values: "1", "2"/)
   assert.deepEqual(pick('A 1\n2 Z A 1  2 Z', 'A {lines} Z'), ['1  2'])
   assert.throws(() => pick(`A ${'b '.repeat(600)}Z`, 'A {lines} Z'), /1199 characters/)
+})
+
+test('a search shows each place with the lines around it', () => {
+  const text = [
+    ...[
+      'Menu',
+      'Plans',
+      'Docs',
+      'Free',
+      '$0 per month',
+      'Team',
+      'For groups',
+      'of any size',
+      '$20',
+    ],
+    ...['per month', 'Since 2020', 'Save 20%', 'Offices', 'Berlin', 'Paris', 'Rome', 'Oslo'],
+    ...['“Pro” – ask us', 'Imprint'],
+  ].join('\n')
+  assert.deepEqual(search(text, ['menu']), ['Menu\nPlans\nDocs\nFree'])
+  assert.deepEqual(search(text, ['$20 PER  month']), [
+    'Team\nFor groups\nof any size\n$20\nper month\nSince 2020\nSave 20%\nOffices',
+  ])
+  assert.deepEqual(search(text, ['"pro" - ask', 'imprint']), [
+    'Paris\nRome\nOslo\n“Pro” – ask us\nImprint',
+  ])
+  assert.deepEqual(search(text, ['menu', 'imprint']), [
+    'Menu\nPlans\nDocs\nFree',
+    'Rome\nOslo\n“Pro” – ask us\nImprint',
+  ])
+  assert.equal(search(text, ['20'])[0].split('\n').length, 10)
+  assert.throws(() => search(text, ['202']), /^Error: No text with "202"$/)
+  assert.throws(() => search(text, ['0%']), /^Error: No text with "0%"/)
+  assert.equal(search(text, ['offices in Berlin', 'rome']).length, 1)
+  assert.throws(
+    () => search(text, ['offices in Berlin', 'Madrid']),
+    /No text with "offices in Berlin" or "Madrid"\. The closest place has "Offices Berlin/,
+  )
+  assert.throws(() => search(text, ['**']), /--find/)
 })
 
 test('sources built to be slow do not hang', () => {

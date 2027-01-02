@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { facts as tool } from './command.js'
 import { load, save } from './store.js'
-import { track, guard, check, update, select } from './facts.js'
+import { track, guard, check, update, select, search } from './facts.js'
 import { readSource } from './source.js'
 
 const help = `Git for Facts   /   Version the answers your agents depend on
@@ -14,6 +14,7 @@ const help = `Git for Facts   /   Version the answers your agents depend on
   facts guard ID --source PATH_OR_URL  Follow a source that moved
   facts guard ID --text "New words {value}"  Follow a page that was rewritten
   facts read PATH_OR_URL           Show the text in which --text looks
+  facts read PATH_OR_URL --find "per month"  Show only the places with these words
   facts list [ID]                  Show accepted answers and pending questions
   facts check [ID]                 Check sources without writing
   facts diff [ID]                  Compare accepted and live values
@@ -54,6 +55,7 @@ function args() {
       pointer: { type: 'string' },
       line: { type: 'string' },
       text: { type: 'string' },
+      find: { type: 'string', multiple: true },
       id: { type: 'string' },
       expect: { type: 'string', multiple: true },
       accept: { type: 'string' },
@@ -69,13 +71,15 @@ function args() {
     throw Error(`Unknown command or extra arguments. See ${tool} --help`)
   }
   const allowed = ['json', 'offline']
+  if (command === 'read') allowed.push('find')
   if (command === 'track') allowed.push('id')
   if (command === 'track' || command === 'guard')
     allowed.push('source', 'pointer', 'line', 'text', 'expect')
   if (command === 'update') allowed.push('accept')
   const seen = new Set()
   for (const token of tokens.filter((t) => t.kind === 'option')) {
-    if (!allowed.includes(token.name) || (token.name !== 'expect' && seen.has(token.name)))
+    const isRepeated = !['expect', 'find'].includes(token.name) && seen.has(token.name)
+    if (!allowed.includes(token.name) || isRepeated)
       throw Error('Unexpected option --' + token.name)
     seen.add(token.name)
   }
@@ -153,7 +157,10 @@ async function main() {
   }
   if (command === 'read') {
     const text = await readSource(target, values.offline, true)
-    return values.json ? json({ source: target, text }) : console.log(text)
+    const { find } = values
+    const places = find && search(text, find)
+    if (values.json) return json({ source: target, ...(find ? { find, places } : { text }) })
+    return console.log(find ? places.join('\n…\n') : text)
   }
   const state = await load(command === 'track')
   const { lock } = state
