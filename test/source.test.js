@@ -39,14 +39,27 @@ test('line selectors are literal and replacements cannot run code', () => {
   assert.throws(() => extract('[Pro]+ .', { line }))
 })
 
-test('only public HTTPS sources without credentials or URL parameters', async () => {
+test('an address can have parameters, but not one for a secret', () => {
+  const address = 'https://example.com/data?format=json&geo=DE&SERIES_KEY=EXR.D.USD'
+  assert.equal(sourceName(address), address)
+  for (const name of ['pageToken', 'X-Amz-Signature', 'subscription-key', 'PHPSESSID', 'appid'])
+    assert.throws(
+      () => sourceName(`https://example.com/data?format=json&${name}=hunter2`),
+      (error) => error.message.includes(`"${name}"`) && !error.message.includes('hunter2'),
+    )
+})
+
+test('only public HTTPS sources without credentials', async () => {
   for (const url of [
     'http://example.com',
     'https://u:p@example.com',
     'https://@example.com',
     'https://u@example.com/@scope/name',
     'https://example.com:8080',
-    'https://example.com?a=b',
+    'https://example.com?a=b#key',
+    'https://example.com?api_key=b',
+    'https://example.com/?a=b&password=c',
+    'https://u:p@example.com?a=b',
     'https://example.com/#key',
     'https://127.1',
     'https://[::1]',

@@ -44,6 +44,10 @@ export function clean(value, label, max = 512) {
   return value
 }
 
+// The address of a source is stored in facts.lock and shown, so it must not hold a secret.
+const secret =
+  /^(?:key|auth|authorization|pass|passphrase|pwd|sig|app[-_]?id)$|(?:api|access|app|auth|client|licen[cs]e|private|registration|secret|subscription)[-_]?key$|(?:token|secret|password|passwd|signature|credentials?|sess(?:ion)?[-_]?id)$/i
+
 export function sourceName(input) {
   clean(input, 'Source', 2048)
   if (input.startsWith('https://')) {
@@ -52,16 +56,20 @@ export function sourceName(input) {
       url.username ||
       url.password ||
       url.port ||
-      url.hash ||
-      url.search ||
-      /[?#\\]|^https:\/\/[^/]*@/.test(input) ||
+      /[#\\]|^https:\/\/[^/?]*@/.test(input) ||
       !/^[a-z0-9.-]+$/.test(url.hostname) ||
       !url.hostname.includes('.') ||
       /^[0-9.]+$/.test(url.hostname) ||
       /\.(local|localhost|internal)\.?$/.test(url.hostname)
     ) {
-      throw Error('Use a public HTTPS hostname without credentials, query, fragment or custom port')
+      throw Error('Use a public HTTPS hostname without credentials, fragment or custom port')
     }
+    const name = [...url.searchParams.keys()].find((key) => secret.test(key))
+    if (name !== undefined)
+      throw Error(
+        `The parameter ${JSON.stringify(name)} can hold a secret, which facts.lock would store. ` +
+          'Use an address without it',
+      )
     return url.href
   }
   const name = input.replaceAll(sep, '/').replace(/^\.\//, '')
