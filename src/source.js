@@ -154,7 +154,7 @@ async function remote(url, asText) {
         maxHeaderSize: 65536,
         lookup: (_name, _opts, callback) => callback(dnsError, ip, 4),
         headers: {
-          'User-Agent': 'Git-for-Facts/1.3',
+          'User-Agent': 'Git-for-Facts/1.4',
           // A request that names Markdown gets it from some sites, with other words than the page shows.
           Accept: asText
             ? 'text/html, text/plain;q=0.9, */*;q=0.8'
